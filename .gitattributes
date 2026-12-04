@@ -1,0 +1,16 @@
+# Normalize line endings: everything text is stored and checked out with LF, so shell
+# scripts, configs and the Dockerfile work the same on Windows, macOS and Linux.
+* text=auto eol=lf
+
+# The armored PGP key and the license texts are text; keep them LF so the bytes match upstream.
+*.asc text eol=lf
+licenses/** text eol=lf
+
+# Binary formats, should any be added (images for docs).
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.gz binary
+*.tgz binary
