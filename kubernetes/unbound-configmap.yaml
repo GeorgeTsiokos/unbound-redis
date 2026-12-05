@@ -1,0 +1,89 @@
+# Unbound configuration. Replace "your-location-id" in the forward-zone with your
+# Gateway DNS location's DoT subdomain.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: unbound
+  labels:
+    app.kubernetes.io/name: unbound
+    app.kubernetes.io/part-of: unbound-redis
+data:
+  unbound.conf: |
+    # Unbound: answer from cache, refresh in the background, share the cache through Redis,
+    # forward everything to a Cloudflare Zero Trust Gateway DNS location over DNS-over-TLS.
+    #
+    # Replace "your-location-id" in the forward-zone with your Gateway DNS location's
+    # DoT subdomain (Zero Trust dashboard > DNS locations > the location > DoT hostname).
+    server:
+        # Non-root in the container, so listen on 5353; map 53 -> 5353 outside.
+        interface: 0.0.0.0@5353
+        do-ip6: no
+        access-control: 127.0.0.0/8 allow
+        access-control: 10.0.0.0/8 allow
+        access-control: 172.16.0.0/12 allow
+        access-control: 192.168.0.0/16 allow
+        access-control: 100.64.0.0/10 allow
+        username: ""
+        chroot: ""
+        pidfile: ""
+        directory: "/etc/unbound"
+        logfile: ""
+        use-syslog: no
+        verbosity: 1
+        num-threads: 2
+        so-reuseport: yes
+        hide-identity: yes
+        hide-version: yes
+        # Exposes num.query.cachedb (answers served from Redis) through unbound-control.
+        extended-statistics: yes
+
+        # Gateway applies policy and validates DNSSEC, so no local validator.
+        module-config: "cachedb iterator"
+
+        # Redis is the cache. Unbound's own memory cache can't be disabled, so it is
+        # kept to a small LRU of hot answers; a Redis hit is written back into it.
+        msg-cache-size: 2m
+        msg-cache-slabs: 2
+        rrset-cache-size: 4m
+        rrset-cache-slabs: 2
+
+        # A hit in the last 10% of a TTL refreshes the record in the background.
+        prefetch: yes
+
+        # Serve stale (RFC 8767): answer at once from expired cache, refresh behind it.
+        serve-expired: yes
+        serve-expired-ttl: 86400
+        serve-expired-reply-ttl: 30
+        serve-expired-client-timeout: 0
+
+        tls-cert-bundle: /etc/ssl/certs/ca-certificates.crt
+
+        # Answered locally, so health checks never depend on the upstream.
+        local-zone: "health.check." static
+        local-data: "health.check. A 127.0.0.1"
+
+    remote-control:
+        control-enable: yes
+        control-interface: /tmp/unbound.ctl
+        control-use-cert: no
+
+    cachedb:
+        backend: "redis"
+        # Writes go to the primary. Reads go to redis-read, which prefers the Redis pod
+        # on this resolver's own node.
+        redis-server-host: redis-primary
+        redis-server-port: 6379
+        redis-timeout: 100
+        redis-replica-server-host: redis-read
+        redis-replica-server-port: 6379
+        redis-replica-timeout: 100
+        redis-expire-records: yes
+        cachedb-check-when-serve-expired: yes
+
+    include: "/etc/unbound/secret/*.conf"
+
+    forward-zone:
+        name: "."
+        forward-tls-upstream: yes
+        forward-addr: 162.159.36.5@853#your-location-id.cloudflare-gateway.com
+        forward-addr: 162.159.46.5@853#your-location-id.cloudflare-gateway.com

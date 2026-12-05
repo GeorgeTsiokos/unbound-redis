@@ -2,15 +2,14 @@
 # scripts, configs and the Dockerfile work the same on Windows, macOS and Linux.
 * text=auto eol=lf
 
-# The armored PGP key and the license texts are text; keep them LF so the bytes match upstream.
+# The armored PGP key is text; keep it LF so the bytes match upstream.
 *.asc text eol=lf
-licenses/** text eol=lf
 
-# Binary formats, should any be added (images for docs).
-*.png binary
-*.jpg binary
-*.jpeg binary
-*.gif binary
-*.ico binary
-*.gz binary
-*.tgz binary
+# Track future binary assets (screenshots, diagrams, archives) with Git LFS.
+*.png filter=lfs diff=lfs merge=lfs -text
+*.jpg filter=lfs diff=lfs merge=lfs -text
+*.jpeg filter=lfs diff=lfs merge=lfs -text
+*.gif filter=lfs diff=lfs merge=lfs -text
+*.ico filter=lfs diff=lfs merge=lfs -text
+*.gz filter=lfs diff=lfs merge=lfs -text
+*.tgz filter=lfs diff=lfs merge=lfs -text

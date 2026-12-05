@@ -1,0 +1,6 @@
+# The build context holds only what the Dockerfile copies (an allowlist).
+*
+!keys
+keys/*
+!keys/releases-g2.asc
+!unbound.conf

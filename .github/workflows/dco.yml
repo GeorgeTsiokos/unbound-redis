@@ -1,0 +1,42 @@
+# Every human commit in a pull request must carry a Signed-off-by trailer (DCO).
+# Only Dependabot and Renovate bot PRs with their exact bot author emails are exempt.
+name: dco
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: check sign-off
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          missing=0
+          while IFS=$'\t' read -r sha author email; do
+            if [ "$PR_AUTHOR" = "dependabot[bot]" ] && [ "$email" = "49699333+dependabot[bot]@users.noreply.github.com" ]; then
+              continue
+            fi
+            if [ "$PR_AUTHOR" = "renovate[bot]" ] && [ "$email" = "29139614+renovate[bot]@users.noreply.github.com" ]; then
+              continue
+            fi
+            signoffs="$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$sha")"
+            if ! grep -qiF -- "<$email>" <<< "$signoffs"; then
+              echo "::error::commit $sha by $author <$email> is missing 'Signed-off-by: $author <$email>'"
+              missing=1
+            fi
+          done < <(git log --no-merges --format='%H%x09%an%x09%ae' "$BASE..$HEAD")
+          if [ "$missing" = 1 ]; then
+            echo "Sign off with: git commit --amend -s (or git rebase --signoff $BASE)"
+            exit 1
+          fi

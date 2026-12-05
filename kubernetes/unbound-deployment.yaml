@@ -1,0 +1,109 @@
+# Three Unbound resolvers, one per zone. The image is a static binary on scratch,
+# running as UID 65532 on port 5353 with a read-only root filesystem.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unbound
+  labels:
+    app.kubernetes.io/name: unbound
+    app.kubernetes.io/part-of: unbound-redis
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: unbound
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: unbound
+        app.kubernetes.io/part-of: unbound-redis
+    spec:
+      automountServiceAccountToken: false
+      topologySpreadConstraints:
+        # One pod per zone, enforced. matchLabelKeys counts only this rollout's
+        # pods, so a rolling update can't stack two resolvers in one zone.
+        # The Honor policies skip nodes this pod can't run on (a lost node's taints,
+        # the control plane), so after a node loss the replacement is not held
+        # Pending by an empty domain it could never use.
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          matchLabelKeys: [pod-template-hash]
+          nodeAffinityPolicy: Honor
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: unbound
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          matchLabelKeys: [pod-template-hash]
+          nodeAffinityPolicy: Honor
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: unbound
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: unbound
+          image: ghcr.io/georgetsiokos/unbound-redis:1.26.2
+          ports:
+            - name: dns-udp
+              containerPort: 5353
+              protocol: UDP
+            - name: dns-tcp
+              containerPort: 5353
+              protocol: TCP
+          # TCP probes: no shell or DNS client in the image, and an upstream outage
+          # must never pull every resolver out of the Service.
+          readinessProbe:
+            tcpSocket:
+              port: dns-tcp
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: dns-tcp
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {memory: 192Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/unbound/unbound.conf
+              subPath: unbound.conf
+            - name: secret
+              mountPath: /etc/unbound/secret
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: unbound
+        - name: secret
+          secret:
+            secretName: redis-auth
+            defaultMode: 0440
+            items:
+              - key: unbound-cachedb.conf
+                path: cachedb.conf
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi

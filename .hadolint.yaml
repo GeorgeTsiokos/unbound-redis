@@ -1,0 +1,6 @@
+# Used by CI: hadolint --config .hadolint.yaml Dockerfile
+failure-threshold: info
+ignored:
+  # The builder base is pinned by digest and Dependabot bumps it; pinning every apk
+  # package version would break the weekly rebuild that picks up security fixes.
+  - DL3018

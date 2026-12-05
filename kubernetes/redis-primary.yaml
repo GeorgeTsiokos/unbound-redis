@@ -1,0 +1,105 @@
+# The read/write Redis primary: one pod, no PersistentVolume.
+# Its entrypoint is seed-primary.sh, which rebuilds an empty primary from a surviving
+# replica and then keeps every replica pointed at this primary.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-primary
+  labels:
+    app.kubernetes.io/name: redis
+    app.kubernetes.io/component: primary
+    app.kubernetes.io/part-of: unbound-redis
+spec:
+  serviceName: redis-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+      app.kubernetes.io/component: primary
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: redis
+        app.kubernetes.io/component: primary
+        app.kubernetes.io/part-of: unbound-redis
+    spec:
+      automountServiceAccountToken: false
+      affinity:
+        podAntiAffinity:
+          # Preferred, not required: one Redis pod per node while all three nodes are up.
+          # If the primary's node dies, the primary may land beside a replica.
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: redis
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: redis:8.12-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+          command: ["/bin/sh", "/etc/redis/seed-primary.sh"]
+          env:
+            # Must match spec.replicas in redis-replicas.yaml.
+            - name: REPLICA_COUNT
+              value: "2"
+          ports:
+            - name: redis
+              containerPort: 6379
+          # seed-primary.sh may spend up to 120 s finding and copying from a replica,
+          # so allow 180 s before liveness can restart it.
+          startupProbe:
+            tcpSocket:
+              port: redis
+            periodSeconds: 5
+            failureThreshold: 36
+          # Ready only as a master: while it rebuilds from a replica it is a replica
+          # itself, and the redis-primary Service must not send it writes.
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "REDISCLI_AUTH=\"$(cat /etc/redis-secret/admin-password)\" redis-cli --user admin info replication | grep -q '^role:master'"]
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: redis
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          # maxmemory is 64mb (redis-configmap.yaml). The rest of the limit covers
+          # Redis overhead, copy-on-write forks, and tmpfs /data sync staging (64Mi).
+          # Size every node for two Redis pods, since a node loss can put two on one node.
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/redis
+            - name: secret
+              mountPath: /etc/redis-secret
+              readOnly: true
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: config
+          configMap:
+            name: redis
+        - name: secret
+          secret:
+            secretName: redis-auth
+            defaultMode: 0440
+        - name: data
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi

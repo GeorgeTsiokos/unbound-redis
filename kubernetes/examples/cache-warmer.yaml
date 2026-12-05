@@ -1,0 +1,82 @@
+# Optional app-team dependency cache warmer.
+# Apply in YOUR OWN application namespace (not the `dns` namespace):
+#   kubectl -n <app-namespace> apply -f kubernetes/examples/cache-warmer.yaml
+#
+# Each development team maintains its critical dependency FQDNs in `names.txt`.
+# Running every 5 minutes keeps those records warm in Unbound/Redis so `serve-expired`
+# can answer immediately if upstream corporate DNS or an F5/Private Endpoint forwarder fails.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dns-dependencies
+data:
+  names.txt: |
+    # One FQDN per line; blank lines and # comments are ignored.
+    api.internal.example
+    db.privatelink.database.windows.net
+    marketdata.vendor.example
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: dns-cache-warmer
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 60
+      template:
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: warmer
+              image: busybox:1.37
+              env:
+                # Query the Unbound Service directly, or set "" once CoreDNS forwards to Unbound.
+                - name: DNS_SERVER
+                  value: unbound.dns.svc.cluster.local
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -u
+                  rc=0
+                  while IFS= read -r line || [ -n "$line" ]; do
+                    name="$(printf '%s' "$line" | sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//')"
+                    [ -z "$name" ] && continue
+                    if [ -n "${DNS_SERVER:-}" ]; then
+                      nslookup "$name" "$DNS_SERVER" >/dev/null || { echo "failed: $name" >&2; rc=1; }
+                    else
+                      nslookup "$name" >/dev/null || { echo "failed: $name" >&2; rc=1; }
+                    fi
+                  done < /etc/dns-dependencies/names.txt
+                  exit "$rc"
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                limits:
+                  memory: 32Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: dependencies
+                  mountPath: /etc/dns-dependencies
+                  readOnly: true
+          volumes:
+            - name: dependencies
+              configMap:
+                name: dns-dependencies

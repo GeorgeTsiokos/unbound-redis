@@ -1,0 +1,38 @@
+# Dependabot covers everything except the Unbound source release and the
+# ghcr.io/georgetsiokos/unbound-redis image tags, which Renovate tracks (renovate.json).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Builder base image (alpine, pinned by digest) in the Dockerfile.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: ghcr.io/georgetsiokos/unbound-redis
+
+  # Redis in docker-compose/compose.yaml.
+  - package-ecosystem: docker-compose
+    directory: /docker-compose
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: ghcr.io/georgetsiokos/unbound-redis
+
+  # Redis (digest-pinned) in kubernetes/: primary and replica StatefulSets move together.
+  - package-ecosystem: docker
+    directory: /kubernetes
+    schedule:
+      interval: weekly
+    groups:
+      redis:
+        patterns: ["redis"]
+    ignore:
+      - dependency-name: ghcr.io/georgetsiokos/unbound-redis
