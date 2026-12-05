@@ -235,12 +235,25 @@ check_locality() {
 }
 # A freshly started resolver may not have opened its Redis connections yet. Unbound
 # connects at startup and retries after a failed connect, so give it time and send
-# new names (cache misses force both a read and a write) until every connection exists.
+# a distinct uncached name to each resolver (sharing one name across all three pods
+# lets later pods hit the replicated cache and skip writing to the primary).
 problem=""
-fresh_names="python.org rust-lang.org golang.org apache.org debian.org ubuntu.com docker.com archlinux.org gnu.org npmjs.com ietf.org w3.org"
-for name in $fresh_names; do
+fresh_names=(
+  python.org rust-lang.org golang.org
+  apache.org debian.org ubuntu.com
+  docker.com archlinux.org gnu.org
+  npmjs.com ietf.org w3.org
+  freebsd.org openbsd.org netbsd.org
+  nginx.org haproxy.org envoyproxy.io
+)
+idx=0
+while [ "$idx" -lt "${#fresh_names[@]}" ]; do
   problem=$(check_locality) && break
-  fill "$name"
+  while read -r ip _; do
+    [ "$idx" -lt "${#fresh_names[@]}" ] || break
+    dig_at "$ip" "${fresh_names[$idx]}" || true
+    idx=$((idx + 1))
+  done < <(unbound_ips)
   sleep 3
 done
 [ -z "$problem" ] || fail "$problem"
