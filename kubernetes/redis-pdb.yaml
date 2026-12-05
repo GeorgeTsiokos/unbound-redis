@@ -1,0 +1,10 @@
+# Voluntary disruptions (node drains, upgrades) take down at most one Redis pod at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: redis
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis

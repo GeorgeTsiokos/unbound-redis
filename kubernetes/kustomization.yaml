@@ -1,0 +1,51 @@
+# Highly available DNS for Cloudflare Zero Trust on Kubernetes.
+#   1. Replace every "change-me-*" placeholder in secrets/* with random values
+#      (e.g. openssl rand -hex 16), keeping passwords matching across files.
+#   2. Edit unbound.conf: replace "your-location-id" with your Gateway DNS location's DoT subdomain.
+#   3. kubectl apply -k kubernetes/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: dns
+resources:
+  - namespace.yaml
+  - redis-services.yaml
+  - redis-primary.yaml
+  - redis-replica.yaml
+  - redis-pdb.yaml
+  - unbound-deployment.yaml
+  - unbound-service.yaml
+  - unbound-pdb.yaml
+  - network-policy.yaml
+configMapGenerator:
+  - name: unbound
+    files:
+      - unbound.conf
+    options:
+      labels:
+        app.kubernetes.io/name: unbound
+        app.kubernetes.io/part-of: unbound-redis
+  - name: redis
+    files:
+      - redis.conf
+      - seed-primary.sh
+    options:
+      labels:
+        app.kubernetes.io/name: redis
+        app.kubernetes.io/part-of: unbound-redis
+secretGenerator:
+  - name: redis-auth
+    files:
+      - secrets/users.acl
+      - secrets/replication.conf
+      - secrets/admin-password
+    options:
+      labels:
+        app.kubernetes.io/name: redis
+        app.kubernetes.io/part-of: unbound-redis
+  - name: unbound-auth
+    files:
+      - secrets/cachedb.conf
+    options:
+      labels:
+        app.kubernetes.io/name: unbound
+        app.kubernetes.io/part-of: unbound-redis

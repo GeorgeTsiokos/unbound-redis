@@ -1,0 +1,36 @@
+name: Bug report
+description: Report something that does not work as documented.
+labels: [bug]
+body:
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment
+      options: [Docker Compose, Kubernetes, macOS, Image only]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Image tag or digest
+      placeholder: ghcr.io/georgetsiokos/unbound-redis:1.26.2
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Actual vs. expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Commands, configuration changes, and logs. Redact your Gateway location ID and any secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: Docker or Kubernetes version, node count, and CPU architecture.

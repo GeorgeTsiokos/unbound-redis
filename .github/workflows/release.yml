@@ -1,0 +1,272 @@
+# Build linux/amd64 and linux/arm64 on native runners, smoke-test each pushed digest on
+# its own architecture, merge them into one multi-arch image, attach SBOM + SLSA provenance,
+# add a GitHub build provenance attestation, sign with cosign (keyless), and push to GHCR.
+# Runs on main only: after a push to image build inputs, weekly (to pick up patched
+# static libraries), and on demand.
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Dockerfile"
+      - "unbound.conf"
+      - "keys/releases-g2.asc"
+      - "LICENSE"
+      - "NOTICE"
+      - "licenses/**"
+      - ".dockerignore"
+      - ".github/workflows/release.yml"
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/georgetsiokos/unbound-redis
+
+jobs:
+  ci:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      no-cache: true
+    secrets:
+      CF_GATEWAY_ID: ${{ secrets.CF_GATEWAY_ID }}
+
+  build:
+    if: github.ref == 'refs/heads/main'
+    needs: ci
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: true
+          no-cache: true
+      - name: smoke test the pushed digest on this architecture
+        env:
+          IMG: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          die() { echo "::error::$*"; exit 1; }
+          docker pull --platform "$PLATFORM" "$IMG"
+
+          version="$(docker run --rm --platform "$PLATFORM" --entrypoint /usr/sbin/unbound "$IMG" -V)"
+          echo "$version"
+          if ! grep -q -- '--enable-cachedb' <<< "$version"; then die "unbound was not configured with --enable-cachedb"; fi
+          if ! grep -q '^Linked modules:.*cachedb' <<< "$version"; then die "the cachedb module is not linked"; fi
+
+          if docker run --rm --platform "$PLATFORM" --entrypoint /usr/sbin/unbound-checkconf "$IMG" /etc/unbound/unbound.conf >/dev/null 2>&1; then
+            die "unbound-checkconf succeeded without /etc/unbound/secret/cachedb.conf"
+          fi
+          docker run --rm --platform "$PLATFORM" \
+            -v "$PWD/docker-compose/cachedb-secret.conf:/etc/unbound/secret/cachedb.conf:ro" \
+            --entrypoint /usr/sbin/unbound-checkconf "$IMG" /etc/unbound/unbound.conf
+
+          user="$(docker image inspect "$IMG" -f '{{.Config.User}}')"
+          if [ "$user" != "65532:65532" ]; then die "image user is '$user', expected 65532:65532"; fi
+
+          bin="$RUNNER_TEMP/bin"; mkdir -p "$bin"
+          licenses_dir="$RUNNER_TEMP/licenses"
+          cid="$(docker create --platform "$PLATFORM" "$IMG")"
+          for b in unbound unbound-control unbound-checkconf; do docker cp "$cid:/usr/sbin/$b" "$bin/$b"; done
+          docker cp "$cid:/usr/share/licenses" "$licenses_dir"
+          docker rm "$cid" > /dev/null
+          for lf in \
+            unbound-redis/LICENSE unbound-redis/NOTICE unbound/LICENSE \
+            musl/COPYRIGHT openssl/LICENSE.txt libevent/LICENSE \
+            hiredis/COPYING expat/COPYING ca-certificates/MPL-2.0.txt; do
+            [ -s "$licenses_dir/$lf" ] || die "missing or empty license file in image: /usr/share/licenses/$lf"
+          done
+          for b in "$bin"/*; do
+            info="$(file "$b")"; echo "$info"
+            case "$info" in *"static-pie linked"*) ;; *) die "$b is not static-pie linked" ;; esac
+            dyn="$(readelf -d "$b")"; hdr="$(readelf -l "$b")"; ehdr="$(readelf -h "$b")"
+            if grep -q NEEDED <<< "$dyn"; then die "$b needs shared libraries"; fi
+            if grep -q INTERP <<< "$hdr"; then die "$b has a program interpreter"; fi
+            if ! grep -Eq '^[[:space:]]*Type:[[:space:]]+DYN ' <<< "$ehdr"; then die "$b is not PIE (Type != DYN)"; fi
+          done
+      - name: scan SBOM for fixable CRITICAL/HIGH vulnerabilities
+        env:
+          IMG: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "$IMG" --format '{{ json .SBOM }}' > "$RUNNER_TEMP/sbom-envelope.json"
+          if ! jq -e '([.SPDX] + ((.AdditionalSPDXs // {}) | to_entries | map(.value))) | map(.packages | length) | max > 10' "$RUNNER_TEMP/sbom-envelope.json" >/dev/null; then
+            echo "::error::SBOM for $IMG does not include build-stage packages"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/sboms"
+          i=0
+          while IFS= read -r doc; do
+            i=$((i + 1))
+            printf '%s\n' "$doc" > "$RUNNER_TEMP/sboms/sbom-${i}.spdx.json"
+            docker run --rm -v "$RUNNER_TEMP/sboms:/w:ro" \
+              anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c \
+              "sbom:/w/sbom-${i}.spdx.json" --fail-on high --only-fixed
+          done < <(jq -c '([.SPDX] + ((.AdditionalSPDXs // {}) | to_entries | map(.value)))[] | select(. != null)' "$RUNNER_TEMP/sbom-envelope.json")
+      - name: export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p digests
+          touch "digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ strategy.job-index }}
+          path: digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      attestations: write # actions/attest-build-provenance
+      id-token: write # cosign keyless signing and the provenance attestation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: tags
+        id: tags
+        run: |
+          set -euo pipefail
+          # Tri-state tag check: 0=exists, 1=confirmed absent, 2=registry/network error (fail closed).
+          tag_status() {
+            local ref="$1" out rc=0
+            out="$(docker buildx imagetools inspect "$ref" 2>&1)" || rc=$?
+            if [ "$rc" -eq 0 ]; then return 0; fi
+            if grep -Eqi '(not found|manifest unknown|name unknown|404)' <<< "$out"; then return 1; fi
+            echo "::error::registry error inspecting $ref (exit $rc): $out" >&2
+            return 2
+          }
+          version="$(sed -n 's/^ARG UNBOUND_VERSION=//p' Dockerfile | head -1)"
+          # Immutable: <unbound>-r<YYYYMMDD>.<run number>.<run attempt>, e.g. 1.26.2-r20261204.17.1
+          immutable="${IMAGE}:${version}-r$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          rc=0; tag_status "$immutable" || rc=$?
+          if [ "$rc" -eq 0 ]; then echo "::error::$immutable already exists; refusing to overwrite it"; exit 1; fi
+          if [ "$rc" -ne 1 ]; then exit 1; fi
+          # sha-<commit> names the first image built from that commit. Weekly and manual
+          # rebuilds of the same commit get only the immutable and floating tags.
+          sha_tag="${IMAGE}:sha-${GITHUB_SHA::12}"
+          rc=0; tag_status "$sha_tag" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "$sha_tag already exists; leaving it as is"
+            sha_tag=""
+          elif [ "$rc" -ne 1 ]; then
+            exit 1
+          fi
+          {
+            echo "immutable=${immutable}"
+            echo "floating<<EOF"
+            echo "${IMAGE}:${version}"
+            echo "${IMAGE}:${version%.*}"
+            echo "${IMAGE}:latest"
+            if [ -n "$sha_tag" ]; then echo "$sha_tag"; fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: merge and push immutable multi-arch image
+        id: merge
+        working-directory: digests
+        env:
+          IMMUTABLE: ${{ steps.tags.outputs.immutable }}
+        run: |
+          set -euo pipefail
+          sources=()
+          for d in *; do sources+=("${IMAGE}@sha256:${d}"); done
+          if [ "${#sources[@]}" -ne 2 ]; then echo "::error::expected 2 platform digests, got ${#sources[@]}"; exit 1; fi
+          docker buildx imagetools create -t "$IMMUTABLE" "${sources[@]}"
+          digest="$(docker buildx imagetools inspect "$IMMUTABLE" --format '{{json .Manifest}}' | jq -r .digest)"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+      - name: build provenance attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.merge.outputs.digest }}
+          push-to-registry: true
+          # Storage records exist only for organization-owned repositories.
+          create-storage-record: false
+      - name: sign
+        env:
+          DIGEST: ${{ steps.merge.outputs.digest }}
+        run: |
+          # --recursive also signs each platform manifest in the index.
+          cosign sign --yes --recursive "${IMAGE}@${DIGEST}"
+      - name: publish floating tags
+        env:
+          DIGEST: ${{ steps.merge.outputs.digest }}
+          IMMUTABLE: ${{ steps.tags.outputs.immutable }}
+          FLOATING: ${{ steps.tags.outputs.floating }}
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r t; do [ -n "$t" ] && args+=(-t "$t"); done <<< "$FLOATING"
+          docker buildx imagetools create "${args[@]}" "${IMAGE}@${DIGEST}"
+          while IFS= read -r t; do
+            [ -n "$t" ] || continue
+            got="$(docker buildx imagetools inspect "$t" --format '{{json .Manifest}}' | jq -r .digest)"
+            if [ "$got" != "$DIGEST" ]; then
+              echo "::error::$t resolved to $got, expected $DIGEST" >&2
+              exit 1
+            fi
+          done <<< "$FLOATING"
+          {
+            echo "### Published"
+            echo '```'
+            echo "${IMAGE}@${DIGEST}"
+            echo "${IMMUTABLE}"
+            echo "$FLOATING"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

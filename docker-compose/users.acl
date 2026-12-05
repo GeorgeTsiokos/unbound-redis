@@ -1,0 +1,2 @@
+user default on >change-me-unbound-password ~* -@all +get +set +setex +expire +select +ping
+user admin on >change-me-admin-password ~* &* +@all
