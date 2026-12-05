@@ -7,7 +7,7 @@
 #
 # Environment:
 #   REPO=owner/name     target repository (default GeorgeTsiokos/unbound-redis)
-#   HOMEPAGE=url        set the homepage only when given
+#   HOMEPAGE=url        repository homepage (default: https://george.tsiokos.com/unbound-redis/)
 #   CF_GATEWAY_ID=...   if set, stored as an Actions secret
 #   GH=path             gh binary (default: gh)
 #
@@ -16,7 +16,7 @@ set -euo pipefail
 
 REPO="${REPO:-GeorgeTsiokos/unbound-redis}"
 GH="${GH:-gh}"
-HOMEPAGE="${HOMEPAGE:-}"
+HOMEPAGE="${HOMEPAGE:-https://george.tsiokos.com/unbound-redis/}"
 DRY_RUN=0
 
 for arg in "$@"; do
@@ -109,7 +109,7 @@ api PUT "repos/$REPO/topics" \
 # --------------------------------------------------------------------------
 section "2. Features and merge settings"
 api PATCH "repos/$REPO" \
-  '{"has_issues":true,"has_discussions":true,"has_wiki":false,"has_projects":false,"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false,"squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"COMMIT_MESSAGES","delete_branch_on_merge":true,"allow_auto_merge":false,"allow_update_branch":true}'
+  '{"has_issues":true,"has_discussions":true,"has_wiki":false,"has_projects":false,"allow_squash_merge":false,"allow_merge_commit":true,"allow_rebase_merge":false,"merge_commit_title":"MERGE_MESSAGE","merge_commit_message":"PR_TITLE","delete_branch_on_merge":true,"allow_auto_merge":false,"allow_update_branch":true}'
 
 # --------------------------------------------------------------------------
 section "3. Security"
@@ -203,14 +203,13 @@ RULESET='{
   "rules": [
     {"type": "deletion"},
     {"type": "non_fast_forward"},
-    {"type": "required_linear_history"},
     {"type": "pull_request", "parameters": {
       "required_approving_review_count": 0,
       "dismiss_stale_reviews_on_push": true,
       "require_code_owner_review": false,
       "require_last_push_approval": false,
       "required_review_thread_resolution": true,
-      "allowed_merge_methods": ["squash"]
+      "allowed_merge_methods": ["merge"]
     }},
     {"type": "required_status_checks", "parameters": {
       "strict_required_status_checks_policy": false,
@@ -264,8 +263,6 @@ cat <<EOF
 3. Confirm no unlinked ghcr.io/georgetsiokos/unbound-redis package existed
    before the first release.
 4. Scheduled workflows pause after 60 days without repository activity.
-5. Set the homepage once the blog post is live:
-   HOMEPAGE=<url> scripts/configure-github.sh
 EOF
 
 if [ "$WARNINGS" -gt 0 ]; then

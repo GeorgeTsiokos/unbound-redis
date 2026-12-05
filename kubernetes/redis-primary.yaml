@@ -47,7 +47,7 @@ spec:
           image: redis:8.12-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
           command: ["/bin/sh", "/etc/redis/seed-primary.sh"]
           env:
-            # Must match spec.replicas in redis-replicas.yaml.
+            # Must match spec.replicas in redis-replica.yaml.
             - name: REPLICA_COUNT
               value: "2"
           ports:

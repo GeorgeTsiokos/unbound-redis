@@ -1,11 +1,11 @@
 # Two read-only Redis replicas, no PersistentVolumes.
 # Initial readiness requires an active sync from the primary so an unsynced empty replica
-# cannot enter redis-read. Once synced (/data/.synced), the replica stays Ready and serves
-# stale reads while the primary is away instead of being pulled from redis-read.
+# cannot enter redis-replica. Once synced (/data/.synced), the replica stays Ready and serves
+# stale reads while the primary is away instead of being pulled from redis-replica.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: redis-replicas
+  name: redis-replica
   labels:
     app.kubernetes.io/name: redis
     app.kubernetes.io/component: replica

@@ -1,5 +1,5 @@
 # Test cluster: a control plane plus three schedulable worker nodes, one per zone.
-# Kubernetes 1.37: trafficDistribution PreferSameNode (redis-read) needs 1.34 or newer.
+# Kubernetes 1.37: trafficDistribution PreferSameNode (redis-replica) needs 1.34 or newer.
 # The node image is kind v0.33.0's default for this release, pinned by digest.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4

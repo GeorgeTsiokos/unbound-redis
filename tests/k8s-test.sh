@@ -144,7 +144,7 @@ kubectl apply -k "$(native "$WORK/k")" >/dev/null
 kubectl run client --image=alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc --restart=Never \
   --overrides='{"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":""},"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}}' \
   -- sh -c 'apk add -q bind-tools redis && touch /tmp/ready && sleep infinity' >/dev/null
-for p in redis-primary-0 redis-replicas-0 redis-replicas-1; do wait_ready "$p"; done
+for p in redis-primary-0 redis-replica-0 redis-replica-1; do wait_ready "$p"; done
 k rollout status deploy/unbound --timeout=300s >/dev/null
 # Unbound keeps its Redis connections, and each one's endpoint is fixed when it connects.
 # Restart the resolvers now that every Redis pod is ready, so each read connection is
@@ -165,8 +165,8 @@ echo "   ok: one Redis and one Unbound pod per node; 0 PersistentVolumeClaims"
 
 # Security check 1 (with positive control): allowed Redis peer reaches primary, external client is blocked.
 primary_ip=$(k get pod redis-primary-0 -o jsonpath='{.status.podIP}')
-peer_ping="$(k exec redis-replicas-0 -- env REDISCLI_AUTH="$ADMIN_PASS" timeout 5 redis-cli --user admin -h "$primary_ip" ping 2>/dev/null | tr -d '\r' || true)"
-[ "$peer_ping" = PONG ] || fail "positive control failed: redis-replicas-0 could not PING primary at $primary_ip (got: $peer_ping)"
+peer_ping="$(k exec redis-replica-0 -- env REDISCLI_AUTH="$ADMIN_PASS" timeout 5 redis-cli --user admin -h "$primary_ip" ping 2>/dev/null | tr -d '\r' || true)"
+[ "$peer_ping" = PONG ] || fail "positive control failed: redis-replica-0 could not PING primary at $primary_ip (got: $peer_ping)"
 np_rc=0
 np_out="$(kubectl exec client -- env REDISCLI_AUTH="$ADMIN_PASS" timeout 3 redis-cli --user admin -h "$primary_ip" ping 2>&1)" || np_rc=$?
 if [ "$np_rc" -eq 0 ] || grep -q PONG <<<"$np_out"; then
@@ -183,8 +183,8 @@ echo "   ok: Redis rejects unauthenticated connections with NOAUTH"
 
 # Security check 3 (with positive controls): Redis reaches Redis peer on 6379 and client reaches 1.1.1.1:853,
 # while Redis egress to 1.1.1.1:853 is blocked.
-k exec redis-primary-0 -- nc -z -w 3 redis-replicas-0.redis-headless 6379 >/dev/null 2>&1 \
-  || fail "positive control failed: redis-primary-0 could not reach redis-replicas-0:6379"
+k exec redis-primary-0 -- nc -z -w 3 redis-replica-0.redis-headless 6379 >/dev/null 2>&1 \
+  || fail "positive control failed: redis-primary-0 could not reach redis-replica-0:6379"
 kubectl exec client -- nc -z -w 5 1.1.1.1 853 >/dev/null 2>&1 \
   || fail "positive control failed: client could not reach 1.1.1.1:853"
 if k exec redis-primary-0 -- nc -z -w 3 1.1.1.1 853 >/dev/null 2>&1; then
@@ -212,16 +212,16 @@ grep -qx '192\.0\.2\.97' <<<"$svc_hc" || fail "unbound.dns.svc.cluster.local hea
 echo "   ok: unbound Service answers UDP 53, TCP 53, and health.unbound.local."
 
 # Reads go to the Redis pod on the resolver's node, writes to the primary.
-hints=$(k get endpointslice -l kubernetes.io/service-name=redis-read \
+hints=$(k get endpointslice -l kubernetes.io/service-name=redis-replica \
   -o jsonpath='{range .items[*].endpoints[*]}{.nodeName}{" "}{.hints.forNodes[*].name}{"\n"}{end}')
 [ "$(awk 'NF == 2 && $1 == $2' <<<"$hints" | wc -l | tr -d ' ')" = 3 ] \
-  || fail "expected each redis-read endpoint hinted for its own node, got: $hints"
+  || fail "expected each redis-replica endpoint hinted for its own node, got: $hints"
 clients() { k exec "$1" -- env REDISCLI_AUTH="$ADMIN_PASS" redis-cli --user admin client list 2>/dev/null | tr -d '\r' | sed -n 's/.* addr=\([0-9.]*\):.*/\1/p' | sort -u; }
 unbound_on() { unbound_ips | awk -v n="$1" '$2 == n { print $1 }'; }
 all_unbound=$(unbound_ips | awk '{print $1}' | sort)
 # One pass over the three Redis pods; prints the first problem and returns 1.
 check_locality() {
-  for p in redis-primary-0 redis-replicas-0 redis-replicas-1; do
+  for p in redis-primary-0 redis-replica-0 redis-replica-1; do
     seen=$(clients "$p"); here=$(unbound_on "$(node_of "$p")")
     { [ -n "$here" ] && grep -qx "$here" <<<"$seen"; } || { echo "$p has no read connection from the Unbound pod on its node"; return 1; }
     if [ "$p" = redis-primary-0 ]; then
@@ -244,7 +244,7 @@ for name in $fresh_names; do
   sleep 3
 done
 [ -z "$problem" ] || fail "$problem"
-echo "   ok: redis-read hinted per node; each Redis pod reads for its own node's Unbound; the primary takes writes from all three"
+echo "   ok: redis-replica hinted per node; each Redis pod reads for its own node's Unbound; the primary takes writes from all three"
 before=$(dbsize redis-primary-0); [ "${before:-0}" -gt 0 ] || fail "nothing cached in Redis"
 
 # Verify a restarted Unbound pod in Kubernetes actually serves cached reads from Redis
@@ -277,7 +277,7 @@ echo "   ok: restarted Unbound pod $new_unbound_pod served read from Redis (num.
 echo "2. primary pod deleted"
 k delete pod redis-primary-0 >/dev/null; sleep 5; wait_ready redis-primary-0; sleep 5
 grep -q "seed-primary: rebuilt" <<<"$(k logs redis-primary-0)" || fail "primary did not rebuild"
-for p in redis-primary-0 redis-replicas-0 redis-replicas-1; do
+for p in redis-primary-0 redis-replica-0 redis-replica-1; do
   wait_keys "$p" "$before"
 done
 echo "   ok: primary rebuilt from a replica; all three pods hold $before keys"
@@ -318,7 +318,7 @@ for _ in 1 2 3 4 5; do
   sleep 2
 done
 [ "$svc_notready_ok" = 1 ] || fail "unbound Service stopped answering while $lost was NotReady"
-for p in redis-replicas-0 redis-replicas-1; do
+for p in redis-replica-0 redis-replica-1; do
   [ "$(node_of "$p")" = "$lost" ] && continue
   [ "$(dbsize "$p")" = "$before" ] || fail "surviving $p lost data: $(dbsize "$p") keys"
 done
@@ -344,7 +344,7 @@ while read -r ip node; do
   dig_at "$ip" github.com || fail "Unbound on $node stopped answering"
 done < <(unbound_ips)
 echo "   ok: 3 Unbound pods Ready on the surviving nodes and answering"
-for p in redis-replicas-0 redis-replicas-1; do
+for p in redis-replica-0 redis-replica-1; do
   [ "$(node_of "$p")" = "$lost" ] && continue
   wait_follows "$p"
 done
@@ -370,19 +370,19 @@ for _ in $(seq 1 15); do
   sleep 1
 done
 [ "${after_write:-0}" -gt "$before_write" ] || fail "writes did not reach rescheduled primary ($before_write -> ${after_write:-0})"
-for p in redis-replicas-0 redis-replicas-1; do
+for p in redis-replica-0 redis-replica-1; do
   [ "$(node_of "$p")" = "$lost" ] && continue
   wait_keys "$p" "$after_write"
 done
 echo "   ok: post-failover writes succeeded ($before_write -> $after_write keys) and replicated"
 
 echo "4. supervisor re-points a detached replica"
-k exec redis-replicas-1 -- env REDISCLI_AUTH="$ADMIN_PASS" redis-cli --user admin replicaof no one >/dev/null
-grep -qx 'role:master' <<<"$(replication redis-replicas-1)" || fail "redis-replicas-1 did not detach"
-wait_follows redis-replicas-1
-grep -q "seed-primary: redis-replicas-1.redis-headless is master" <<<"$(k logs redis-primary-0)" \
-  || fail "the primary's supervisor did not log re-pointing redis-replicas-1"
-[ "$(dbsize redis-replicas-1)" = "$(dbsize redis-primary-0)" ] || fail "redis-replicas-1 out of step with the primary"
-echo "   ok: the supervisor pointed redis-replicas-1 back at $PRIMARY_HOST"
+k exec redis-replica-1 -- env REDISCLI_AUTH="$ADMIN_PASS" redis-cli --user admin replicaof no one >/dev/null
+grep -qx 'role:master' <<<"$(replication redis-replica-1)" || fail "redis-replica-1 did not detach"
+wait_follows redis-replica-1
+grep -q "seed-primary: redis-replica-1.redis-headless is master" <<<"$(k logs redis-primary-0)" \
+  || fail "the primary's supervisor did not log re-pointing redis-replica-1"
+[ "$(dbsize redis-replica-1)" = "$(dbsize redis-primary-0)" ] || fail "redis-replica-1 out of step with the primary"
+echo "   ok: the supervisor pointed redis-replica-1 back at $PRIMARY_HOST"
 
 echo PASS

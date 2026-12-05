@@ -36,7 +36,7 @@ Redis is the primary shared cache. Because Unbound's local memory cache cannot b
         +---------------- replicates ---------------->+
 ```
 
-On Kubernetes, every Unbound pod writes to `redis-primary` and reads from `redis-read` (`PreferSameNode`, favoring the Redis pod on its own node); the primary replicates directly to both replicas in a star topology, and cache misses go over DoT from Unbound to Cloudflare Gateway. Docker Compose and macOS run a single Unbound and a single Redis instance. For failure-mode design, corporate upstream adaptation, and the app-team dependency warmer `CronJob`, see [ARCHITECTURE.md](ARCHITECTURE.md).
+On Kubernetes, every Unbound pod writes to `redis-primary` and reads from `redis-replica` (`PreferSameNode`, favoring the Redis pod on its own node); the primary replicates directly to both replicas in a star topology, and cache misses go over DoT from Unbound to Cloudflare Gateway. Docker Compose and macOS run a single Unbound and a single Redis instance. For failure-mode design, corporate upstream adaptation, and the app-team dependency warmer `CronJob`, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Deployments
 

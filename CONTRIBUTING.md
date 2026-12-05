@@ -50,7 +50,7 @@ IMAGE=unbound-redis:dev tests/k8s-test.sh
 
 ## Pull requests
 
-Keep each PR focused on a single concern, fill out [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) with test evidence, and update the relevant deployment README if behavior changes. Pull requests from forks lack access to the `CF_GATEWAY_ID` secret and run CI against `1.1.1.1` over DoT. Squash merge is the only merge method.
+Keep each PR focused on a single concern, fill out [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) with test evidence, and update the relevant deployment README if behavior changes. Pull requests from forks lack access to the `CF_GATEWAY_ID` secret and run CI against `1.1.1.1` over DoT. Merge commits are the only merge method.
 
 Required status checks:
 

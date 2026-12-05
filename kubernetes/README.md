@@ -22,13 +22,13 @@ Listed in the order [`kustomization.yaml`](kustomization.yaml) applies them:
 - **[`secrets/`](secrets/)** holds placeholder credentials for two separate Secrets so Redis never mounts Unbound's `secret-seed`: `redis-auth` ([`secrets/users.acl`](secrets/users.acl), [`secrets/replication.conf`](secrets/replication.conf), [`secrets/admin-password`](secrets/admin-password)) and `unbound-auth` ([`secrets/cachedb.conf`](secrets/cachedb.conf)). Replace all `change-me-*` values before applying.
 - **[`redis.conf`](redis.conf)** and **[`seed-primary.sh`](seed-primary.sh)** (packaged into the `redis` `ConfigMap`) configure memory-only Redis (`maxmemory 64mb`, `volatile-ttl` eviction, `aclfile` + replication auth, diskless socket replication, `replica-serve-stale-data yes`) and the primary's POSIX `sh` entrypoint. Because a restarted primary boots without disk state, `seed-primary.sh` distinguishes empty replicas from unreachable ones, copies keys from a surviving replica within `SEED_TIMEOUT` (default 120s), verifies promotion to `role:master` before logging readiness, and supervises replicas every 15s (repointing drifted replicas and resetting replication links stuck down for 30s+).
 - **[`redis-services.yaml`](redis-services.yaml)** defines three Services using short names resolved through each pod's DNS search path:
-  - `redis-headless` gives pods stable DNS names (`redis-primary-0.redis-headless`, `redis-replicas-N.redis-headless`) and sets `publishNotReadyAddresses: true` so `seed-primary.sh` can always reach replicas.
+  - `redis-headless` gives pods stable DNS names (`redis-primary-0.redis-headless`, `redis-replica-N.redis-headless`) and sets `publishNotReadyAddresses: true` so `seed-primary.sh` can always reach replicas.
   - `redis-primary` routes Unbound writes to the primary.
-  - `redis-read` routes Unbound reads across all Redis pods (primary included) with `trafficDistribution: PreferSameNode`. It deliberately avoids `internalTrafficPolicy: Local`, which would drop reads on a node with no ready Redis pod instead of falling back.
+  - `redis-replica` routes Unbound reads across all Redis pods (primary included) with `trafficDistribution: PreferSameNode`. It deliberately avoids `internalTrafficPolicy: Local`, which would drop reads on a node with no ready Redis pod instead of falling back.
 - **[`redis-primary.yaml`](redis-primary.yaml)** runs a single-pod StatefulSet using `seed-primary.sh`, digest-pinned `redis:8.12-alpine`, `automountServiceAccountToken: false`, and memory-backed `/data` (`emptyDir.medium: Memory`, `sizeLimit: 64Mi`). Its readiness probe requires `role:master`, preventing `redis-primary` from sending writes while the pod is still syncing from a replica.
-- **[`redis-replicas.yaml`](redis-replicas.yaml)** runs a two-pod StatefulSet with `--replicaof redis-primary-0.redis-headless 6379`, digest-pinned `redis:8.12-alpine`, `automountServiceAccountToken: false`, and memory-backed `/data`. Readiness requires an initial completed sync (`master_link_status:up` and `master_sync_in_progress:0`, recording `/data/.synced`) so an empty unsynced replica never enters `redis-read`; once synced, the replica stays Ready and serves stale reads if the primary later goes down. Both Redis StatefulSets share preferred pod anti-affinity on `kubernetes.io/hostname` so one Redis pod lands per node during normal operation while allowing co-location after a node loss.
+- **[`redis-replica.yaml`](redis-replica.yaml)** runs a two-pod StatefulSet with `--replicaof redis-primary-0.redis-headless 6379`, digest-pinned `redis:8.12-alpine`, `automountServiceAccountToken: false`, and memory-backed `/data`. Readiness requires an initial completed sync (`master_link_status:up` and `master_sync_in_progress:0`, recording `/data/.synced`) so an empty unsynced replica never enters `redis-replica`; once synced, the replica stays Ready and serves stale reads if the primary later goes down. Both Redis StatefulSets share preferred pod anti-affinity on `kubernetes.io/hostname` so one Redis pod lands per node during normal operation while allowing co-location after a node loss.
 - **[`redis-pdb.yaml`](redis-pdb.yaml)** sets `maxUnavailable: 1` so voluntary drains take down at most one Redis pod at a time.
-- **[`unbound.conf`](unbound.conf)** (packaged into the `unbound` `ConfigMap`) configures Unbound on port 5353 with `cachedb`, a small in-memory LRU (`msg-cache-size: 2m`, `rrset-cache-size: 4m`), `prefetch`, `serve-expired`, writes to `redis-primary`, reads from `redis-read`, strict `/etc/unbound/secret/cachedb.conf` include, and DoT forwarding to Gateway.
+- **[`unbound.conf`](unbound.conf)** (packaged into the `unbound` `ConfigMap`) configures Unbound on port 5353 with `cachedb`, a small in-memory LRU (`msg-cache-size: 2m`, `rrset-cache-size: 4m`), `prefetch`, `serve-expired`, writes to `redis-primary`, reads from `redis-replica`, strict `/etc/unbound/secret/cachedb.conf` include, and DoT forwarding to Gateway.
 - **[`unbound-deployment.yaml`](unbound-deployment.yaml)** runs three Unbound pods using a `ScheduleAnyway` spread across `topology.kubernetes.io/zone` (so clusters without zone labels still schedule cleanly) and `DoNotSchedule` across `kubernetes.io/hostname` (one pod per node), with `matchLabelKeys: [pod-template-hash]` plus `nodeAffinityPolicy: Honor` and `nodeTaintsPolicy: Honor`. A single `projected` volume mounts `unbound.conf` and `secret/cachedb.conf` under `/etc/unbound` (no `subPath`), so `kubectl apply -k kubernetes/` rolls pods automatically whenever config or secrets change. Apply manifests only after all worker nodes are `Ready`, or restart the Deployment afterward so pods do not stack on early-ready nodes. Probes are TCP on 5353 because the image contains no shell and an upstream outage must not remove resolvers from the Service.
 - **[`unbound-service.yaml`](unbound-service.yaml)** exposes port 53 targeting pod port 5353 with `trafficDistribution: PreferSameZone` (use the `PreferClose` alias on older clusters that lack `PreferSameZone`).
 - **[`unbound-pdb.yaml`](unbound-pdb.yaml)** sets `minAvailable: 2` through voluntary disruptions.
@@ -36,7 +36,7 @@ Listed in the order [`kustomization.yaml`](kustomization.yaml) applies them:
 
 ## Reads and writes
 
-Each Unbound pod writes to `redis-primary` and reads from `redis-read`. With `trafficDistribution: PreferSameNode`, reads stay on the local node's Redis pod (primary or replica), falling back to the same zone and then any Redis pod in the cluster if the local node has no ready Redis pod. Writes always go to the primary, which replicates them asynchronously to the replicas.
+Each Unbound pod writes to `redis-primary` and reads from `redis-replica`. With `trafficDistribution: PreferSameNode`, reads stay on the local node's Redis pod (primary or replica), falling back to the same zone and then any Redis pod in the cluster if the local node has no ready Redis pod. Writes always go to the primary, which replicates them asynchronously to the replicas.
 
 Two operational caveats apply:
 
@@ -45,7 +45,7 @@ Two operational caveats apply:
 
 ## Sizing
 
-Each Redis pod configures `maxmemory 64mb` (~80k–120k cached DNS records) plus a `64Mi` memory-backed `/data` `emptyDir` (`medium: Memory`) inside a `128Mi` memory request and `256Mi` limit (`redis-primary.yaml` and `redis-replicas.yaml`), leaving headroom for Redis overhead, tmpfs sync staging, and copy-on-write forks. Each Unbound pod requests `64Mi` and limits memory to `192Mi` (`unbound-deployment.yaml`).
+Each Redis pod configures `maxmemory 64mb` (~80k–120k cached DNS records) plus a `64Mi` memory-backed `/data` `emptyDir` (`medium: Memory`) inside a `128Mi` memory request and `256Mi` limit (`redis-primary.yaml` and `redis-replica.yaml`), leaving headroom for Redis overhead, tmpfs sync staging, and copy-on-write forks. Each Unbound pod requests `64Mi` and limits memory to `192Mi` (`unbound-deployment.yaml`).
 
 Because a node failure can place two Redis pods and two Unbound pods on a surviving node, size each node for that worst case:
 
@@ -61,7 +61,7 @@ If you raise Redis `maxmemory`, scale the Redis memory request, limit, and `/dat
 
 Unbound trusts whatever records it reads from Redis. [`secrets/`](secrets/) enforces Redis ACL authentication (`default` restricted to cache commands; `admin` for replication, probes, and `seed-primary.sh`) in `redis-auth` and a private `secret-seed` in `unbound-auth` (so Redis never mounts Unbound's `secret-seed`). Replace all `change-me-*` placeholders before deploying.
 
-> **Redis failure mode & observability:** Unbound fails closed at startup if `/etc/unbound/secret/cachedb.conf` is missing, but fails open at runtime if Redis becomes unreachable (answering hot names from memory and resolving misses upstream so DNS stays up). Monitor `redis-primary` / `redis-replicas` readiness, `seed-primary:` logs, and Unbound `cachedb` connection errors or stagnant `num.query.cachedb` counters so a dead Redis tier is never silent.
+> **Redis failure mode & observability:** Unbound fails closed at startup if `/etc/unbound/secret/cachedb.conf` is missing, but fails open at runtime if Redis becomes unreachable (answering hot names from memory and resolving misses upstream so DNS stays up). Monitor `redis-primary` / `redis-replica` readiness, `seed-primary:` logs, and Unbound `cachedb` connection errors or stagnant `num.query.cachedb` counters so a dead Redis tier is never silent.
 
 [`network-policy.yaml`](network-policy.yaml) enforces both ingress and egress restrictions:
 
@@ -122,7 +122,7 @@ What recovers automatically:
 
 - The two surviving Unbound pods continue answering; the lost node's pod drops from the `unbound` Service once the node goes `NotReady`, and Kubernetes evicts and reschedules the Deployment pod after the default 300-second `NoExecute` toleration expires.
 - Surviving Redis replicas keep their cached keys and continue serving reads.
-- If the lost node hosted `redis-primary-0`, Unbound cannot write new entries until the primary returns, but continues answering from `redis-read` and its small local memory cache.
+- If the lost node hosted `redis-primary-0`, Unbound cannot write new entries until the primary returns, but continues answering from `redis-replica` and its small local memory cache.
 
 What requires manual confirmation: Kubernetes does not delete StatefulSet pods on an unreachable node because it cannot distinguish a powered-off node from a network partition, and starting a second `redis-primary-0` while the first might still run would split the cache.
 

@@ -1,8 +1,8 @@
 # Three Services:
-#   redis-headless  stable per-pod DNS names (redis-primary-0, redis-replicas-N). Publishes
+#   redis-headless  stable per-pod DNS names (redis-primary-0, redis-replica-N). Publishes
 #                   pods that are not ready, so the seed script can always find a replica.
 #   redis-primary   writes (Unbound redis-server-host)
-#   redis-read      reads (Unbound redis-replica-server-host), served by the Redis pod on
+#   redis-replica   reads (Unbound redis-replica-server-host), served by the Redis pod on
 #                   the client's own node
 apiVersion: v1
 kind: Service
@@ -40,7 +40,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: redis-read
+  name: redis-replica
   labels:
     app.kubernetes.io/name: redis
 spec:

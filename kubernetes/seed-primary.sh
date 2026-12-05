@@ -23,7 +23,7 @@ SUPERVISE_INTERVAL="${SUPERVISE_INTERVAL:-15}"
 deadline=$(( $(date +%s) + SEED_TIMEOUT ))
 
 log() { echo "seed-primary: $*"; }
-replica() { echo "redis-replicas-$1.redis-headless"; }
+replica() { echo "redis-replica-$1.redis-headless"; }
 # Ask a peer, with a short timeout so a dead host never stalls the loop.
 peer() { _h="$1"; shift; timeout 2 redis-cli --user admin -h "$_h" -p "$PORT" "$@" 2>/dev/null | tr -d '\r'; }
 me() { timeout 2 redis-cli --user admin -p "$PORT" "$@" 2>/dev/null | tr -d '\r'; }

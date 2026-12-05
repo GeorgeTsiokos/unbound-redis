@@ -16,7 +16,7 @@ What turned this into a P1 incident was how indistinguishable the failure looked
 
 ### 2. Upstream DNS SPOF → AKS Private Endpoint API SLA Violations
 
-APIs running in AKS clusters resolved non-public data services over Azure Private Endpoints (`*.privatelink.*`). When Platform Engineering's single upstream corporate DNS forwarder failed, those lookups failed immediately once CoreDNS's short cache entries expired.
+APIs running in AKS clusters resolved non-public data services over Azure Private Endpoints (`*.privatelink.*`). The cluster's upstream resolver was the company's centrally managed DNS server, which was subject to outages; when it stopped answering, those lookups failed as soon as CoreDNS's short cache entries expired.
 
 Even though the underlying data service remained completely healthy, each API's resiliency policy kicked in: request handlers waited on DNS timeouts, applied exponential backoff, retried, failed again, and repeated until upstream DNS returned. That retry cascade pushed response latencies past SLA thresholds across every dependent service.
 
@@ -24,7 +24,7 @@ Even though the underlying data service remained completely healthy, each API's 
 
 ## How `unbound-redis` Solves Both Problems
 
-Both incidents share the same vulnerability: when an upstream DNS server stops answering, standard caching resolvers drop expired records (or restart with an empty memory cache) and block clients waiting on a dead upstream. `unbound-redis` eliminates that blast radius with four mechanisms working together:
+Both incidents share the same vulnerability: standard caching resolvers on the market do not help. They cache records while TTLs are valid, but once a TTL expires (or the resolver restarts with an empty memory cache) they cannot answer during an upstream outage—the client blocks briefly waiting on the lookup, times out, and receives an error when a known-good answer was already available. `unbound-redis` eliminates that blast radius with four mechanisms working together:
 
 ```text
   client / pod query
@@ -54,7 +54,7 @@ Both incidents share the same vulnerability: when an upstream DNS server stops a
    Any query arriving in the last 10% of a record's TTL triggers an asynchronous upstream refresh in the background while returning the valid cached record immediately. Active names stay fresh without exposing callers to upstream latency.
 3. **Immediate stale responses (`serve-expired`, RFC 8767):**
    With `serve-expired: yes`, `serve-expired-ttl: 86400`, `serve-expired-reply-ttl: 30`, `serve-expired-client-timeout: 0`, and `cachedb-check-when-serve-expired: yes`, Unbound answers **immediately** from memory or Redis whenever a cached record has expired—even when upstream is healthy—and triggers an asynchronous upstream refresh in the background. When upstream DNS is unreachable, clients receive a valid IP immediately instead of waiting on timeouts (if you prefer waiting for upstream first and serving stale only after a timeout, set `serve-expired-client-timeout: 1800`):
-   - **Windows trading blotter:** Receives a valid IP instantly instead of stalling indefinitely on an unrecoverable blank screen.
+   - **Windows trading blotter:** Receives a valid IP on the first lookup instead of hitting a DNS timeout error that leaves the blotter stuck on a blank screen.
    - **AKS APIs:** Connect to healthy Private Endpoints on the first attempt instead of triggering retry/backoff cascades and breaching SLAs.
 4. **App-team dependency warming (`CronJob` in the app's own namespace):**
    `serve-expired` has one prerequisite: a record must already be in the cache before upstream breaks. A blotter opened for the first time that morning, or an infrequent Private Endpoint lookup whose TTL already lapsed, will still miss if nobody queried it recently.

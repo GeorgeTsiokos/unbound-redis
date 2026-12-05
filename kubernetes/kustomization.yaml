@@ -10,7 +10,7 @@ resources:
   - namespace.yaml
   - redis-services.yaml
   - redis-primary.yaml
-  - redis-replicas.yaml
+  - redis-replica.yaml
   - redis-pdb.yaml
   - unbound-deployment.yaml
   - unbound-service.yaml
