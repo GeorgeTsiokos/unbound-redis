@@ -90,7 +90,7 @@ has_a_record() {
 wait_unbound() {
   local ready=0 hc_out=""
   for _ in $(seq 1 30); do
-    hc_out="$(q health.check 2>/dev/null || true)"
+    hc_out="$(q health.unbound.local. 2>/dev/null || true)"
     if has_a_record "$hc_out"; then
       ready=1
       break
@@ -198,7 +198,7 @@ echo "5. Redis and upstream down: a hot name is still served from Unbound's smal
 docker compose stop redis >/dev/null 2>&1
 out="$(q "$NAME" 2>&1 || true)"
 has_a_record "$out" || fail "no answer with Redis stopped: $out"
-docker compose exec -T client dig @unbound -p 5353 health.check +short | grep -qx '127\.0\.0\.1' || fail "health check name not answered"
+docker compose exec -T client dig @unbound -p 5353 health.unbound.local. +short | grep -qx '192\.0\.2\.97' || fail "health check name not answered"
 echo "   ok: hot name and local health check still served"
 
 echo "6. Redis down with upstream restored: Unbound fails open and resolves upstream"

@@ -40,13 +40,15 @@ jobs:
           if [ ! -s kubernetes/seed-primary.sh ]; then echo "::error::missing kubernetes/seed-primary.sh"; exit 1; fi
           # It runs under busybox sh in redis:alpine, so check it as POSIX sh.
           shellcheck -s sh kubernetes/seed-primary.sh
-      - name: shellcheck cache-warmer.yaml script
+      - name: shellcheck example CronJob scripts
         run: |
-          script="$RUNNER_TEMP/cache-warmer.sh"
-          yq 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec.containers[0].command[2] | select(. != null)' \
-            kubernetes/examples/cache-warmer.yaml > "$script"
-          if [ ! -s "$script" ]; then echo "::error::no script in kubernetes/examples/cache-warmer.yaml"; exit 1; fi
-          shellcheck -s sh "$script"
+          for example in kubernetes/examples/cache-warmer.yaml kubernetes/examples/dns-canary.yaml; do
+            script="$RUNNER_TEMP/$(basename "$example" .yaml).sh"
+            yq 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec.containers[0].command[2] | select(. != null)' \
+              "$example" > "$script"
+            if [ ! -s "$script" ]; then echo "::error::no script in $example"; exit 1; fi
+            shellcheck -s sh "$script"
+          done
       - name: hadolint
         run: |
           docker run --rm -v "$PWD:/w:ro" -w /w \
@@ -60,9 +62,10 @@ jobs:
           grep -q '^  name: redis-auth-' "$RUNNER_TEMP/rendered.yaml"
           grep -q '^  name: unbound-auth-' "$RUNNER_TEMP/rendered.yaml"
           cp kubernetes/examples/cache-warmer.yaml "$RUNNER_TEMP/cache-warmer.yaml"
+          cp kubernetes/examples/dns-canary.yaml "$RUNNER_TEMP/dns-canary.yaml"
           docker run --rm -v "$RUNNER_TEMP:/w:ro" \
             ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
-            -strict -summary /w/rendered.yaml /w/cache-warmer.yaml
+            -strict -summary /w/rendered.yaml /w/cache-warmer.yaml /w/dns-canary.yaml
       - name: actionlint
         run: |
           docker run --rm -v "$PWD:/repo:ro" -w /repo \

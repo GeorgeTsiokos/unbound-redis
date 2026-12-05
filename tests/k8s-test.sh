@@ -4,7 +4,7 @@
 #   1. placement: one Redis pod and one Unbound pod per node, and no PersistentVolumeClaims;
 #      each Unbound pod reads from the Redis pod on its own node and writes to the primary;
 #      NetworkPolicy ingress/egress and Redis ACL enforcement (with positive controls);
-#      the unbound Service routes UDP 53, TCP 53, and local health.check queries;
+#      the unbound Service routes UDP 53, TCP 53, and local health.unbound.local. queries;
 #      a restarted Unbound pod reads cached records from Redis
 #   2. the primary pod is deleted: it rebuilds from a replica and no key is lost
 #   3. the primary's node is lost: replicas keep their data and Unbound + Service keep answering;
@@ -207,9 +207,9 @@ for _ in 1 2 3 4 5; do
   sleep 2
 done
 [ "$svc_ok" = 1 ] || fail "unbound Service ($unbound_svc_ip) failed UDP or TCP query for example.com"
-svc_hc="$(kubectl exec client -- dig @unbound.dns.svc.cluster.local -p 53 health.check A +short +tries=1 +time=3 2>/dev/null || true)"
-grep -qx '127\.0\.0\.1' <<<"$svc_hc" || fail "unbound.dns.svc.cluster.local health.check returned '$svc_hc'"
-echo "   ok: unbound Service answers UDP 53, TCP 53, and health.check"
+svc_hc="$(kubectl exec client -- dig @unbound.dns.svc.cluster.local -p 53 health.unbound.local. A +short +tries=1 +time=3 2>/dev/null || true)"
+grep -qx '192\.0\.2\.97' <<<"$svc_hc" || fail "unbound.dns.svc.cluster.local health.unbound.local. returned '$svc_hc'"
+echo "   ok: unbound Service answers UDP 53, TCP 53, and health.unbound.local."
 
 # Reads go to the Redis pod on the resolver's node, writes to the primary.
 hints=$(k get endpointslice -l kubernetes.io/service-name=redis-read \

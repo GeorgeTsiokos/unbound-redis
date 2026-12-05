@@ -75,7 +75,7 @@ Copy [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) (renamed 
    - From another host on your LAN:
 
      ```sh
-     dig @192.168.1.50 health.check
+     dig @192.168.1.50 health.unbound.local.
      dig @192.168.1.50 example.com
      ```
 

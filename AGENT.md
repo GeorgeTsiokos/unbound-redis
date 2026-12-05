@@ -34,7 +34,7 @@ Operational reference for AI coding agents working in `unbound-redis`.
    - `Dockerfile`: `ARG UNBOUND_VERSION=<X.Y.Z>` (builder and final stages)
    - `docker-compose/compose.yaml`, `docker-compose/examples/synology/compose.yaml`, `kubernetes/unbound-deployment.yaml`, `macOS/up.sh`: `ghcr.io/georgetsiokos/unbound-redis:<X.Y.Z>` (with optional `@sha256:...` digest)
    - `macOS/up.sh`: `REDIS_IMAGE=redis:<tag>@sha256:<digest>`
-   - `kubernetes/examples/cache-warmer.yaml`: `image: busybox:<tag>@sha256:<digest>`
+   - `kubernetes/examples/cache-warmer.yaml`, `kubernetes/examples/dns-canary.yaml`: `image: busybox:<tag>@sha256:<digest>`
    - `tests/*-test.sh`: `alpine:<tag>@sha256:<digest>`
    - `.github/workflows/*.yml`: CI tool image tags/digests
 4. **No secrets or real IDs.** Never commit real `CF_GATEWAY_ID` values, tokens, passwords, or internal hostnames. Always keep `your-location-id` in `forward-addr` and `change-me-*` placeholders in `docker-compose/users.acl`, `docker-compose/cachedb-secret.conf`, and `kubernetes/secrets/*`.

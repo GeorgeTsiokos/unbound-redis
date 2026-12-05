@@ -1,0 +1,80 @@
+# Optional DNS resolution canary CronJob.
+# Apply in an application or ops namespace (not the `dns` namespace):
+#   kubectl -n <app-namespace> apply -f kubernetes/examples/dns-canary.yaml
+#
+# Resolves the local canary record through the pod's normal CoreDNS -> Unbound path and
+# fails the Job if the expected IP is not returned. Because Unbound answers `local-data`
+# directly without querying Redis or upstream DNS, this checks Pod -> CoreDNS -> Unbound
+# path health without false alerts during an upstream outage.
+#
+# To customize the canary name or expected IP, update `local-zone` / `local-data` in
+# `kubernetes/unbound.conf` (use a non-routable RFC 5737 TEST-NET IP such as 192.0.2.0/24,
+# 198.51.100.0/24, or 203.0.113.0/24) and match CANARY_NAME / CANARY_EXPECTED below.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: dns-canary
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 30
+      template:
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: canary
+              image: busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+              env:
+                - name: CANARY_NAME
+                  value: health.unbound.local.
+                - name: CANARY_EXPECTED
+                  value: 192.0.2.97
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  name="${CANARY_NAME:-health.unbound.local.}"
+                  expected="${CANARY_EXPECTED:-192.0.2.97}"
+                  out="$(nslookup -type=A "$name" 2>&1)" || {
+                    echo "FAIL: lookup for $name failed" >&2
+                    printf '%s\n' "$out" >&2
+                    exit 1
+                  }
+                  if printf '%s\n' "$out" | awk -v expected="$expected" '
+                    /^Name:/ { in_answer = 1; next }
+                    in_answer && /^Address([[:space:]]+[0-9]+)?:/ {
+                      for (i = 2; i <= NF; i++) {
+                        if ($i == expected) found = 1
+                      }
+                    }
+                    END { exit !found }'; then
+                    echo "ok: $name -> $expected"
+                    exit 0
+                  fi
+                  echo "FAIL: $name did not resolve to $expected" >&2
+                  printf '%s\n' "$out" >&2
+                  exit 1
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                limits:
+                  memory: 32Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]

@@ -2,7 +2,7 @@
 # Test a running stack (start it with ./up.sh first). Uses macOS's built-in dig.
 #   1. a first query succeeds and lands in Redis
 #   2. after restarting only Unbound, the answer comes from Redis
-#   3. the local health.check name answers
+#   3. the local health.unbound.local. name answers
 # The upstream-outage test is covered by the Linux tests (tests/compose-test.sh), not here.
 #
 # Usage: DNS_PORT=1053 ./test.sh
@@ -66,7 +66,7 @@ container stop "$UNBOUND_NAME" >/dev/null
 container start "$UNBOUND_NAME" >/dev/null
 ready=0
 for _ in $(seq 1 30); do
-  hc_out="$(q health.check 2>/dev/null || true)"
+  hc_out="$(q health.unbound.local. 2>/dev/null || true)"
   if grep -q "status: NOERROR" <<<"$hc_out"; then
     ready=1
     break
@@ -86,8 +86,8 @@ hits2="$(stat num.query.cachedb)"
 echo "   ok: repeat query served from memory (num.query.cachedb still $hits2)"
 
 echo "3. the health check name answers locally"
-hc="$(dig @127.0.0.1 -p "$DNS_PORT" health.check +short 2>&1 || true)"
-grep -qx '127.0.0.1' <<<"$hc" || fail "health.check did not answer 127.0.0.1: $hc"
+hc="$(dig @127.0.0.1 -p "$DNS_PORT" health.unbound.local. +short 2>&1 || true)"
+grep -qx '192\.0\.2\.97' <<<"$hc" || fail "health.unbound.local. did not answer 192.0.2.97: $hc"
 echo "   ok"
 
 echo "The upstream-outage test is covered by the Linux tests (tests/compose-test.sh)."

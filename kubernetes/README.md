@@ -106,6 +106,16 @@ kubectl -n <app-namespace> apply -f kubernetes/examples/cache-warmer.yaml
 
 See [Why & Architecture](../ARCHITECTURE.md) for how this prevents retry cascades and cold-cache misses during upstream DNS outages.
 
+## Verifying CoreDNS -> Unbound resolution
+
+[`examples/dns-canary.yaml`](examples/dns-canary.yaml) runs a `CronJob` in an application or ops namespace (never inside `dns`) that resolves `health.unbound.local.` through the pod's normal CoreDNS -> Unbound path and fails if Unbound does not return `192.0.2.97`:
+
+```sh
+kubectl -n <app-namespace> apply -f kubernetes/examples/dns-canary.yaml
+```
+
+Because Unbound answers `local-data` directly without querying Redis or upstream DNS, this canary proves the Pod -> CoreDNS -> Unbound path is working without firing false alerts during an upstream outage. To customize the name or expected IP, update `local-zone` / `local-data` in [`unbound.conf`](unbound.conf) (using a non-routable RFC 5737 TEST-NET IP) and match `CANARY_NAME` / `CANARY_EXPECTED`.
+
 ## Runbook: a node is lost
 
 What recovers automatically:
