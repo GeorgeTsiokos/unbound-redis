@@ -203,6 +203,13 @@ echo "   ok: hot name and local health check still served"
 
 echo "6. Redis down with upstream restored: Unbound fails open and resolves upstream"
 docker network connect "${COMPOSE_PROJECT_NAME}_egress" "$unbound_cid"
+# Step 3b restarted unbound while detached from egress (only attached to the internal
+# backend network), leaving Docker's embedded DNS (127.0.0.11) without external forwarders.
+# Restart unbound once egress is reattached so 127.0.0.11 restores external forwarding and
+# getaddrinfo("redis") fails fast with NXDOMAIN instead of blocking 10s on SERVFAIL in musl
+# while Redis is stopped.
+docker restart "$unbound_cid" >/dev/null 2>&1
+wait_unbound
 answered=0
 for _ in 1 2 3 4 5; do
   out="$(q "$UNCACHED" 2>&1 || true)"

@@ -296,7 +296,28 @@ while read -r ip node; do
   [ "$node" = "$lost" ] && continue
   dig_at "$ip" github.com || fail "Unbound on $node stopped answering"
 done < <(unbound_ips)
-dig_svc "$unbound_svc_ip" github.com || fail "unbound Service stopped answering while $lost was NotReady"
+# node-lifecycle-controller marks pods NotReady asynchronously after the node condition flips;
+# wait for the unbound EndpointSlice to drop the lost node and for kube-proxy to sync.
+unbound_ep_drained() {
+  k get endpointslice -l kubernetes.io/service-name=unbound \
+    -o jsonpath='{range .items[*].endpoints[*]}{.nodeName}{" "}{.conditions.ready}{"\n"}{end}' \
+    | awk -v lost="$lost" '
+        $1 == lost && $2 == "true" { bad = 1 }
+        $1 != lost && $2 == "true" { good++ }
+        END { exit !(good == 2 && !bad) }'
+}
+ep_drained=0
+for _ in $(seq 1 30); do
+  if unbound_ep_drained; then ep_drained=1; break; fi
+  sleep 1
+done
+[ "$ep_drained" = 1 ] || fail "unbound EndpointSlice did not drop $lost after it became NotReady"
+svc_notready_ok=0
+for _ in 1 2 3 4 5; do
+  if dig_svc "$unbound_svc_ip" github.com; then svc_notready_ok=1; break; fi
+  sleep 2
+done
+[ "$svc_notready_ok" = 1 ] || fail "unbound Service stopped answering while $lost was NotReady"
 for p in redis-replicas-0 redis-replicas-1; do
   [ "$(node_of "$p")" = "$lost" ] && continue
   [ "$(dbsize "$p")" = "$before" ] || fail "surviving $p lost data: $(dbsize "$p") keys"
@@ -332,7 +353,9 @@ echo "   ok: every surviving replica follows $PRIMARY_HOST with master_link_stat
 # Verify new writes succeed after primary failover and replicate to surviving replicas.
 before_write=$(dbsize redis-primary-0)
 surviving_ip="$(unbound_ips | awk -v lost="$lost" '$2 != lost { print $1; exit }')"
-for wname in iana.org kernel.org; do
+# With num-threads: 2, each thread's first write closes its stale TCP connection to the old
+# primary without retrying; >=3 uncached queries ensure at least one reconnects and writes.
+for wname in iana.org kernel.org eff.org fsf.org; do
   w_ok=0
   for _ in 1 2 3 4 5; do
     if dig_at "$surviving_ip" "$wname"; then w_ok=1; break; fi
