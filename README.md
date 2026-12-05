@@ -42,7 +42,7 @@ On Kubernetes, every Unbound pod writes to `redis-primary` and reads from `redis
 
 | Folder | When to use | Guide |
 |---|---|---|
-| [`docker-compose/`](docker-compose/) | Single Docker host. | [docker-compose/README.md](docker-compose/README.md) |
+| [`docker-compose/`](docker-compose/) | Single Docker host (including [`examples/synology/`](docker-compose/examples/synology/) for Synology DSM). | [docker-compose/README.md](docker-compose/README.md) |
 | [`kubernetes/`](kubernetes/) | Cluster of 3+ nodes (Kubernetes 1.34+) with one resolver and one Redis pod per node (spread across zones when labeled). | [kubernetes/README.md](kubernetes/README.md) |
 | [`macOS/`](macOS/) | Local testing via Apple [`container`](https://github.com/apple/container) on macOS 26 (Apple silicon). | [macOS/README.md](macOS/README.md) |
 

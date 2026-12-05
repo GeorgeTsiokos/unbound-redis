@@ -65,6 +65,10 @@ docker compose exec unbound /usr/sbin/unbound-control -c /etc/unbound/unbound.co
 - **Exposure & NAT edge cases:** DNS binds to `127.0.0.1` by default; widen it deliberately with `DNS_BIND` and matching `access-control` rules. Note that Docker-published ports bypass `ufw` on Linux by default, and Docker Desktop or rootless Docker SNAT client connections to the bridge gateway IP (preventing per-client `access-control` filtering).
 - **Redis trust boundary:** Redis enforces ACL authentication (`default` restricted to cache commands, `admin` for inspection), uses a per-deployment `secret-seed` via [`cachedb-secret.conf`](cachedb-secret.conf), is not published on a host port, and sits on an `internal: true` `backend` network with zero internet egress. Because Unbound trusts cached Redis entries, keep host access and [`users.acl`](users.acl)/[`cachedb-secret.conf`](cachedb-secret.conf) restricted to trusted operators.
 
+## Examples
+
+- **[`examples/synology/`](examples/synology/):** Synology DSM / Container Manager deployment for long-term testing (adds bounded JSON log rotation, explicit `tmpfs` size caps, `DNS_PORT` override, and NAS file permissions).
+
 ## Tests
 
 [`tests/compose-test.sh`](../tests/compose-test.sh) runs an end-to-end check from the repository root: it verifies that a first query populates Redis, a restarted Unbound answers from Redis and promotes the answer to its in-memory cache on repeat queries, stale records are served while upstream DoT is disconnected, unseen names fail during that outage, and hot names continue to answer from memory when both Redis and upstream are down.

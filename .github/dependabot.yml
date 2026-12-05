@@ -18,9 +18,16 @@ updates:
     ignore:
       - dependency-name: ghcr.io/georgetsiokos/unbound-redis
 
-  # Redis in docker-compose/compose.yaml.
+  # Redis in docker-compose/compose.yaml and examples.
   - package-ecosystem: docker-compose
     directory: /docker-compose
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: ghcr.io/georgetsiokos/unbound-redis
+
+  - package-ecosystem: docker-compose
+    directory: /docker-compose/examples/synology
     schedule:
       interval: weekly
     ignore:

@@ -74,7 +74,9 @@ jobs:
             ghcr.io/renovatebot/renovate:45.15.1@sha256:0d37a781904ab1b7823111381afae912a12b669ea88ef7f63cd52fceb032158e \
             renovate-config-validator --strict
       - name: compose config
-        run: docker compose -f docker-compose/compose.yaml config --quiet
+        run: |
+          docker compose -f docker-compose/compose.yaml config --quiet
+          docker compose -f docker-compose/examples/synology/compose.yaml config --quiet
       - name: unbound config drift
         run: |
           if [ ! -s kubernetes/unbound.conf ]; then

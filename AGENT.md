@@ -9,7 +9,7 @@ Operational reference for AI coding agents working in `unbound-redis`.
 | `Dockerfile` | Multi-stage build (`alpine:3.25` digest-pinned -> `scratch`) compiling static-pie Unbound with `cachedb`/`hiredis`, verified via NLnet Labs PGP G2 key |
 | `ARCHITECTURE.md` | Incident rationale (F5 blotters, AKS Private Endpoints), corporate upstream guidance, and app-team cache-warmer pattern |
 | `unbound.conf` | Default Unbound configuration baked into `/etc/unbound/unbound.conf` in the image |
-| `docker-compose/` | Single-host Compose stack (`compose.yaml`, `unbound.conf`, `users.acl`, `cachedb-secret.conf`, `README.md`) |
+| `docker-compose/` | Single-host Compose stack (`compose.yaml`, `unbound.conf`, `users.acl`, `cachedb-secret.conf`, `README.md`) and optional `examples/` |
 | `kubernetes/` | Kustomize manifests and generators (`kustomization.yaml`, `unbound.conf`, `redis.conf`, `seed-primary.sh`, `secrets/*`, `namespace.yaml`, `network-policy.yaml`, `redis-*.yaml`, `unbound-*.yaml`, `README.md`) and optional `examples/` |
 | `licenses/` | Verbatim third-party license texts bundled into `/usr/share/licenses/` in the image |
 | `macOS/` | Apple `container` CLI scripts for macOS 26 Apple silicon (`up.sh`, `down.sh`, `test.sh`, `unbound.conf`, `README.md`) |
@@ -32,7 +32,7 @@ Operational reference for AI coding agents working in `unbound-redis`.
    - Keep `kubernetes/seed-primary.sh` strictly **POSIX `sh`** (`shellcheck -s sh` clean; runs on busybox `sh` in `redis:alpine`).
 3. **Renovate regexes.** Preserve the exact syntax matched by `renovate.json`:
    - `Dockerfile`: `ARG UNBOUND_VERSION=<X.Y.Z>` (builder and final stages)
-   - `docker-compose/compose.yaml`, `kubernetes/unbound-deployment.yaml`, `macOS/up.sh`: `ghcr.io/georgetsiokos/unbound-redis:<X.Y.Z>` (with optional `@sha256:...` digest)
+   - `docker-compose/compose.yaml`, `docker-compose/examples/synology/compose.yaml`, `kubernetes/unbound-deployment.yaml`, `macOS/up.sh`: `ghcr.io/georgetsiokos/unbound-redis:<X.Y.Z>` (with optional `@sha256:...` digest)
    - `macOS/up.sh`: `REDIS_IMAGE=redis:<tag>@sha256:<digest>`
    - `kubernetes/examples/cache-warmer.yaml`: `image: busybox:<tag>@sha256:<digest>`
    - `tests/*-test.sh`: `alpine:<tag>@sha256:<digest>`
@@ -54,6 +54,7 @@ shellcheck -s sh kubernetes/seed-primary.sh
 
 # Manifests and config validation
 docker compose -f docker-compose/compose.yaml config --quiet
+docker compose -f docker-compose/examples/synology/compose.yaml config --quiet
 kubectl kustomize kubernetes >/dev/null
 # Also compare non-deployment settings across the 4 unbound.conf sources (see .github/workflows/ci.yml lint job)
 
