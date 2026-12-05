@@ -22,8 +22,20 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
+          set -euo pipefail
+          git cat-file -e "${BASE}^{commit}" || { echo "::error::base commit $BASE is not present in git history"; exit 1; }
+          git cat-file -e "${HEAD}^{commit}" || { echo "::error::head commit $HEAD is not present in git history"; exit 1; }
+          total="$(git rev-list --count "$BASE..$HEAD")"
+          if [ "$total" -eq 0 ]; then
+            echo "::error::no commits found in $BASE..$HEAD"
+            exit 1
+          fi
+          commits="$(git log --no-merges --format='%H%x09%an%x09%ae' "$BASE..$HEAD")"
           missing=0
+          checked=0
           while IFS=$'\t' read -r sha author email; do
+            [ -z "$sha" ] && continue
+            checked=$((checked + 1))
             if [ "$PR_AUTHOR" = "dependabot[bot]" ] && [ "$email" = "49699333+dependabot[bot]@users.noreply.github.com" ]; then
               continue
             fi
@@ -35,7 +47,8 @@ jobs:
               echo "::error::commit $sha by $author <$email> is missing 'Signed-off-by: $author <$email>'"
               missing=1
             fi
-          done < <(git log --no-merges --format='%H%x09%an%x09%ae' "$BASE..$HEAD")
+          done <<< "$commits"
+          echo "Checked $checked non-merge commit(s) (of $total total) in $BASE..$HEAD"
           if [ "$missing" = 1 ]; then
             echo "Sign off with: git commit --amend -s (or git rebase --signoff $BASE)"
             exit 1

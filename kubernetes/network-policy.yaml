@@ -115,15 +115,6 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    # NodeLocal DNSCache link-local listener (if enabled in the cluster).
-    - to:
-        - ipBlock:
-            cidr: 169.254.20.10/32
-      ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
     # Upstream DoT servers (Cloudflare Gateway). Update these CIDRs/ports if you change forward-addr.
     - to:
         - ipBlock:

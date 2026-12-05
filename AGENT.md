@@ -10,7 +10,8 @@ Operational reference for AI coding agents working in `unbound-redis`.
 | `ARCHITECTURE.md` | Incident rationale (F5 blotters, AKS Private Endpoints), corporate upstream guidance, and app-team cache-warmer pattern |
 | `unbound.conf` | Default Unbound configuration baked into `/etc/unbound/unbound.conf` in the image |
 | `docker-compose/` | Single-host Compose stack (`compose.yaml`, `unbound.conf`, `users.acl`, `cachedb-secret.conf`, `README.md`) |
-| `kubernetes/` | Kustomize manifests for 3-node HA (`kustomization.yaml`, `namespace.yaml`, `network-policy.yaml`, `redis-*.yaml`, `unbound-*.yaml`, `README.md`) and optional `examples/` |
+| `kubernetes/` | Kustomize manifests and generators (`kustomization.yaml`, `unbound.conf`, `redis.conf`, `seed-primary.sh`, `secrets/*`, `namespace.yaml`, `network-policy.yaml`, `redis-*.yaml`, `unbound-*.yaml`, `README.md`) and optional `examples/` |
+| `licenses/` | Verbatim third-party license texts bundled into `/usr/share/licenses/` in the image |
 | `macOS/` | Apple `container` CLI scripts for macOS 26 Apple silicon (`up.sh`, `down.sh`, `test.sh`, `unbound.conf`, `README.md`) |
 | `tests/` | End-to-end integration tests (`compose-test.sh`, `k8s-test.sh`, `kind.yaml`) |
 | `scripts/` | Repository maintenance script (`configure-github.sh`) |
@@ -24,16 +25,19 @@ Operational reference for AI coding agents working in `unbound-redis`.
    - `unbound.conf`
    - `docker-compose/unbound.conf`
    - `macOS/unbound.conf`
-   - `kubernetes/unbound-configmap.yaml` (`data["unbound.conf"]`)
-   Only deployment-specific fields should differ (`access-control`, `redis-server-host`, `redis-replica-server-*`, and `REDIS_IP` placeholder in `macOS/unbound.conf`). CI enforces a 4-way drift check in `lint` and runs `unbound-checkconf` on all four in `build`. Keep `include: "/etc/unbound/secret/*.conf"` and both Cloudflare Gateway `forward-addr` lines aligned across all four.
+   - `kubernetes/unbound.conf`
+   Only deployment-specific fields should differ (`access-control`, `redis-server-host`, `redis-replica-server-*`, and `REDIS_IP` placeholder in `macOS/unbound.conf`). CI enforces a 4-way drift check in `lint` and runs `unbound-checkconf` on all four in `build`. Keep `include: "/etc/unbound/secret/cachedb.conf"` and both Cloudflare Gateway `forward-addr` lines aligned across all four.
 2. **Shell compatibility.**
    - Keep `macOS/*.sh`, `tests/*.sh`, and `scripts/*.sh` strictly **bash 3.2 compatible** (macOS default `/bin/bash`): no `declare -A`, `|&`, `&>>`, `readarray`/`mapfile`, `${var,,}`/`${var^^}`, or `coproc`, and avoid GNU-only `sed -i` or `\n` in `sed` replacements.
-   - Keep `seed-primary.sh` inside `kubernetes/redis-configmap.yaml` strictly **POSIX `sh`** (`shellcheck -s sh` clean; runs on busybox `sh` in `redis:alpine`).
+   - Keep `kubernetes/seed-primary.sh` strictly **POSIX `sh`** (`shellcheck -s sh` clean; runs on busybox `sh` in `redis:alpine`).
 3. **Renovate regexes.** Preserve the exact syntax matched by `renovate.json`:
    - `Dockerfile`: `ARG UNBOUND_VERSION=<X.Y.Z>` (builder and final stages)
    - `docker-compose/compose.yaml`, `kubernetes/unbound-deployment.yaml`, `macOS/up.sh`: `ghcr.io/georgetsiokos/unbound-redis:<X.Y.Z>` (with optional `@sha256:...` digest)
    - `macOS/up.sh`: `REDIS_IMAGE=redis:<tag>@sha256:<digest>`
-4. **No secrets or real IDs.** Never commit real `CF_GATEWAY_ID` values, tokens, passwords, or internal hostnames. Always keep `your-location-id` in `forward-addr` and `change-me-*` placeholders in `docker-compose/users.acl`, `docker-compose/cachedb-secret.conf`, and `kubernetes/redis-secret.yaml`.
+   - `kubernetes/examples/cache-warmer.yaml`: `image: busybox:<tag>@sha256:<digest>`
+   - `tests/*-test.sh`: `alpine:<tag>@sha256:<digest>`
+   - `.github/workflows/*.yml`: CI tool image tags/digests
+4. **No secrets or real IDs.** Never commit real `CF_GATEWAY_ID` values, tokens, passwords, or internal hostnames. Always keep `your-location-id` in `forward-addr` and `change-me-*` placeholders in `docker-compose/users.acl`, `docker-compose/cachedb-secret.conf`, and `kubernetes/secrets/*`.
 5. **Verbatim legal/policy files.** Do not alter `LICENSE` terms or reformat `CODE_OF_CONDUCT.md`.
 6. **Scratch image constraints.** The final image has no `/bin/sh` or package manager, runs as UID/GID `65532:65532` on port `5353`, and contains only static-PIE binaries (`static-pie linked`, `Type: DYN`, no `NEEDED` or `INTERP`). Keep `ARG BUILDKIT_SBOM_SCAN_STAGE=true` in the `build` stage so the BuildKit SBOM includes compiled libraries. Health checks and exec calls must use TCP probes or invoke `/usr/sbin/unbound-control` directly.
 7. **DCO sign-off.** All human commits must include a `Signed-off-by:` trailer matching the commit author email (`git commit -s`); the `dco` CI check rejects unsigned commits.
@@ -46,8 +50,7 @@ Run relevant checks after edits:
 # Shell syntax and lint (bash scripts + POSIX sh seed-primary.sh)
 bash -n tests/*.sh scripts/*.sh macOS/*.sh
 shellcheck tests/*.sh scripts/*.sh macOS/*.sh
-yq 'select(.kind == "ConfigMap") | .data["seed-primary.sh"] | select(. != null)' \
-  kubernetes/redis-configmap.yaml | shellcheck -s sh -
+shellcheck -s sh kubernetes/seed-primary.sh
 
 # Manifests and config validation
 docker compose -f docker-compose/compose.yaml config --quiet

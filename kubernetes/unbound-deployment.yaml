@@ -1,5 +1,5 @@
-# Three Unbound resolvers, one per zone. The image is a static binary on scratch,
-# running as UID 65532 on port 5353 with a read-only root filesystem.
+# Three Unbound resolvers, spread across zones when labeled and one per node. The image is
+# a static binary on scratch, running as UID 65532 on port 5353 with a read-only root filesystem.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -24,14 +24,14 @@ spec:
     spec:
       automountServiceAccountToken: false
       topologySpreadConstraints:
-        # One pod per zone, enforced. matchLabelKeys counts only this rollout's
-        # pods, so a rolling update can't stack two resolvers in one zone.
-        # The Honor policies skip nodes this pod can't run on (a lost node's taints,
-        # the control plane), so after a node loss the replacement is not held
-        # Pending by an empty domain it could never use.
+        # Spread across zones when nodes carry topology.kubernetes.io/zone, while
+        # ScheduleAnyway ensures unlabeled clusters still schedule pods instead of
+        # leaving them Pending. The hostname constraint enforces one pod per node.
+        # matchLabelKeys counts only this rollout's pods, and Honor policies skip
+        # unschedulable nodes (a lost node's taints, the control plane).
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: DoNotSchedule
+          whenUnsatisfiable: ScheduleAnyway
           matchLabelKeys: [pod-template-hash]
           nodeAffinityPolicy: Honor
           nodeTaintsPolicy: Honor
@@ -84,25 +84,26 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
-            - name: config
-              mountPath: /etc/unbound/unbound.conf
-              subPath: unbound.conf
-            - name: secret
-              mountPath: /etc/unbound/secret
+            - name: unbound-config
+              mountPath: /etc/unbound
               readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
-        - name: config
-          configMap:
-            name: unbound
-        - name: secret
-          secret:
-            secretName: redis-auth
+        - name: unbound-config
+          projected:
             defaultMode: 0440
-            items:
-              - key: unbound-cachedb.conf
-                path: cachedb.conf
+            sources:
+              - configMap:
+                  name: unbound
+                  items:
+                    - key: unbound.conf
+                      path: unbound.conf
+              - secret:
+                  name: unbound-auth
+                  items:
+                    - key: cachedb.conf
+                      path: secret/cachedb.conf
         - name: tmp
           emptyDir:
             medium: Memory

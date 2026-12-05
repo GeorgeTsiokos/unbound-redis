@@ -3,12 +3,14 @@
 # Proves:
 #   1. placement: one Redis pod and one Unbound pod per node, and no PersistentVolumeClaims;
 #      each Unbound pod reads from the Redis pod on its own node and writes to the primary;
-#      a pod outside the NetworkPolicy cannot reach Redis
+#      NetworkPolicy ingress/egress and Redis ACL enforcement (with positive controls);
+#      the unbound Service routes UDP 53, TCP 53, and local health.check queries;
+#      a restarted Unbound pod reads cached records from Redis
 #   2. the primary pod is deleted: it rebuilds from a replica and no key is lost
-#   3. the primary's node is lost: replicas keep their data and Unbound keeps answering;
+#   3. the primary's node is lost: replicas keep their data and Unbound + Service keep answering;
 #      after the node is declared out of service, the primary reschedules onto a node that
 #      already runs a replica and rebuilds every key from it, three resolvers are Ready
-#      again, and every replica follows the new primary
+#      again, every replica follows the new primary, and new writes succeed and replicate
 #   4. the primary's supervisor: a replica detached by hand is pointed back at the primary
 #
 # Usage: IMAGE=unbound-redis:dev [CF_GATEWAY_ID=<location-id>] tests/k8s-test.sh
@@ -19,9 +21,15 @@ export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IMAGE="${IMAGE:-unbound-redis:dev}"
-if [ -n "${CF_GATEWAY_ID:-}" ] && ! [[ "$CF_GATEWAY_ID" =~ ^[A-Za-z0-9-]+$ ]]; then
-  echo "FAIL: CF_GATEWAY_ID may only contain letters, digits and hyphens" >&2
-  exit 1
+if [ -n "${CF_GATEWAY_ID:-}" ]; then
+  if [ "$CF_GATEWAY_ID" = "your-location-id" ]; then
+    echo "FAIL: CF_GATEWAY_ID cannot be the placeholder 'your-location-id'" >&2
+    exit 1
+  fi
+  if ! [[ "$CF_GATEWAY_ID" =~ ^[A-Za-z0-9-]+$ ]]; then
+    echo "FAIL: CF_GATEWAY_ID may only contain letters, digits and hyphens" >&2
+    exit 1
+  fi
 fi
 CLUSTER=unbound-redis
 PRIMARY_HOST=redis-primary-0.redis-headless
@@ -38,10 +46,24 @@ k() { kubectl -n dns "$@"; }
 fail() { echo "FAIL: $*" >&2; k get pods -o wide >&2 || true; exit 1; }
 dbsize() { k exec "$1" -- env REDISCLI_AUTH="$ADMIN_PASS" redis-cli --user admin dbsize 2>/dev/null | tr -d '\r'; }
 replication() { k exec "$1" -- env REDISCLI_AUTH="$ADMIN_PASS" redis-cli --user admin info replication 2>/dev/null | tr -d '\r'; }
+unbound_stat() {
+  k exec "$1" -- /usr/sbin/unbound-control -c /etc/unbound/unbound.conf stats_noreset 2>/dev/null \
+    | tr -d '\r' | awk -F= -v key="$2" '$1 == key { print $2 }'
+}
 node_of() { k get pod "$1" -o jsonpath='{.spec.nodeName}' 2>/dev/null || true; }
 ready() { [ "$(k get pod "$1" -o jsonpath='{.status.containerStatuses[0].ready}' 2>/dev/null)" = true ]; }
 wait_ready() { for _ in $(seq 1 100); do ready "$1" && return 0; sleep 3; done; fail "$1 never became ready"; }
-dig_at() { grep -q . <<<"$(kubectl exec client -- dig @"$1" -p 5353 "$2" A +short +tries=1 +time=3 2>/dev/null)"; }
+dig_query() {
+  local server="$1" port="$2" name="$3"
+  shift 3
+  local out
+  out="$(kubectl exec client -- dig @"$server" -p "$port" "$name" A +tries=1 +time=3 +noall +comments +answer "$@" 2>/dev/null)" || return 1
+  grep -q 'status: NOERROR' <<<"$out" \
+    && awk '$4 == "A" && $5 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { found=1 } END { exit !found }' <<<"$out"
+}
+dig_at() { dig_query "$1" 5353 "$2"; }
+dig_svc() { dig_query "$1" 53 "$2"; }
+dig_svc_tcp() { dig_query "$1" 53 "$2" +tcp; }
 # True once the replica has a live link to the primary's stable name.
 follows_primary() {
   local info; info="$(replication "$1")"
@@ -64,28 +86,30 @@ rand_hex() { openssl rand -hex 16 2>/dev/null || LC_ALL=C tr -dc 'a-f0-9' </dev/
 UNBOUND_PASS="$(rand_hex)"
 ADMIN_PASS="$(rand_hex)"
 SECRET_SEED="$(rand_hex)"
-UP="$UNBOUND_PASS" AP="$ADMIN_PASS" SS="$SECRET_SEED" awk '
-  {
-    gsub(/change-me-unbound-password/, ENVIRON["UP"])
-    gsub(/change-me-admin-password/, ENVIRON["AP"])
-    gsub(/change-me-secret-seed/, ENVIRON["SS"])
-    print
-  }' "$WORK/k/redis-secret.yaml" > "$WORK/k/redis-secret.yaml.tmp" && mv "$WORK/k/redis-secret.yaml.tmp" "$WORK/k/redis-secret.yaml"
+for sf in "$WORK/k/secrets/users.acl" "$WORK/k/secrets/replication.conf" "$WORK/k/secrets/admin-password" "$WORK/k/secrets/cachedb.conf"; do
+  UP="$UNBOUND_PASS" AP="$ADMIN_PASS" SS="$SECRET_SEED" awk '
+    {
+      gsub(/change-me-unbound-password/, ENVIRON["UP"])
+      gsub(/change-me-admin-password/, ENVIRON["AP"])
+      gsub(/change-me-secret-seed/, ENVIRON["SS"])
+      print
+    }' "$sf" > "$sf.tmp" && mv "$sf.tmp" "$sf"
+done
 if [ -n "${CF_GATEWAY_ID:-}" ]; then
-  edit "$WORK/k/unbound-configmap.yaml" "s/your-location-id/${CF_GATEWAY_ID}/g"
+  edit "$WORK/k/unbound.conf" "s/your-location-id/${CF_GATEWAY_ID}/g"
   echo "   upstream: the Gateway DNS location in CF_GATEWAY_ID"
 else
   awk '
-    /^        forward-addr:/ {
+    /^    forward-addr:/ {
       if (!seen) {
-        print "        forward-addr: 1.1.1.1@853#cloudflare-dns.com"
-        print "        forward-addr: 1.0.0.1@853#cloudflare-dns.com"
+        print "    forward-addr: 1.1.1.1@853#cloudflare-dns.com"
+        print "    forward-addr: 1.0.0.1@853#cloudflare-dns.com"
         seen = 1
       }
       next
     }
-    { print }' "$WORK/k/unbound-configmap.yaml" > "$WORK/k/unbound-configmap.yaml.tmp" \
-    && mv "$WORK/k/unbound-configmap.yaml.tmp" "$WORK/k/unbound-configmap.yaml"
+    { print }' "$WORK/k/unbound.conf" > "$WORK/k/unbound.conf.tmp" \
+    && mv "$WORK/k/unbound.conf.tmp" "$WORK/k/unbound.conf"
   edit "$WORK/k/network-policy.yaml" -e 's|162\.159\.36\.5/32|1.1.1.1/32|' -e 's|162\.159\.46\.5/32|1.0.0.1/32|'
   echo "   upstream: 1.1.1.1 / 1.0.0.1 over DoT (CF_GATEWAY_ID not set)"
 fi
@@ -117,7 +141,7 @@ images:
 YML
 kubectl apply -k "$(native "$WORK/k")" >/dev/null
 # A DNS client outside the restricted namespace, on the control plane so losing a worker never takes it down.
-kubectl run client --image=alpine:3.25 --restart=Never \
+kubectl run client --image=alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc --restart=Never \
   --overrides='{"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":""},"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}}' \
   -- sh -c 'apk add -q bind-tools redis && touch /tmp/ready && sleep infinity' >/dev/null
 for p in redis-primary-0 redis-replicas-0 redis-replicas-1; do wait_ready "$p"; done
@@ -131,31 +155,61 @@ for _ in $(seq 1 60); do [ "$(k get pods -l app.kubernetes.io/name=unbound --no-
 for _ in $(seq 1 60); do kubectl exec client -- test -f /tmp/ready 2>/dev/null && break; sleep 2; done
 kubectl exec client -- redis-cli -v >/dev/null 2>&1 || fail "the client pod has no redis-cli"
 
-echo "1. placement"
+echo "1. placement, security controls, and Service"
 per_node() { k get pods -l "app.kubernetes.io/name=$1" -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | sort | uniq -c | awk '{print $1}' | sort | tr '\n' ' '; }
 [ "$(per_node redis)" = "1 1 1 " ] || fail "expected one Redis pod per node, got: $(per_node redis)"
 [ "$(per_node unbound)" = "1 1 1 " ] || fail "expected one Unbound pod per node, got: $(per_node unbound)"
 pvcs=$(k get pvc --no-headers 2>/dev/null | wc -l | tr -d ' ')
 [ "$pvcs" = 0 ] || fail "expected a memory-only cache, found $pvcs PersistentVolumeClaims"
 echo "   ok: one Redis and one Unbound pod per node; 0 PersistentVolumeClaims"
-# The client sits outside the NetworkPolicy's allowed pods: it may query Unbound but not Redis.
+
+# Security check 1 (with positive control): allowed Redis peer reaches primary, external client is blocked.
 primary_ip=$(k get pod redis-primary-0 -o jsonpath='{.status.podIP}')
-if kubectl exec client -- env REDISCLI_AUTH="$ADMIN_PASS" timeout 5 redis-cli --user admin -h "$primary_ip" ping 2>/dev/null | grep -q PONG; then
-  fail "a pod outside the NetworkPolicy reached Redis"
+peer_ping="$(k exec redis-replicas-0 -- env REDISCLI_AUTH="$ADMIN_PASS" timeout 5 redis-cli --user admin -h "$primary_ip" ping 2>/dev/null | tr -d '\r' || true)"
+[ "$peer_ping" = PONG ] || fail "positive control failed: redis-replicas-0 could not PING primary at $primary_ip (got: $peer_ping)"
+np_rc=0
+np_out="$(kubectl exec client -- env REDISCLI_AUTH="$ADMIN_PASS" timeout 3 redis-cli --user admin -h "$primary_ip" ping 2>&1)" || np_rc=$?
+if [ "$np_rc" -eq 0 ] || grep -q PONG <<<"$np_out"; then
+  fail "a pod outside the NetworkPolicy reached Redis (rc=$np_rc, out=$np_out)"
 fi
-echo "   ok: NetworkPolicy keeps other pods off Redis"
-if grep -q PONG <<<"$(k exec redis-primary-0 -- redis-cli ping 2>/dev/null || true)"; then
-  fail "Redis answered unauthenticated PING (ACL not enforced)"
-fi
-echo "   ok: Redis rejects unauthenticated connections"
-if k exec redis-primary-0 -- nc -z -w 3 1.1.1.1 853 2>/dev/null; then
+echo "   ok: NetworkPolicy allows Redis peers and blocks external pods (rc=$np_rc)"
+
+# Security check 2 (with positive control): authenticated PING returns PONG; unauthenticated returns NOAUTH.
+auth_ping="$(k exec redis-primary-0 -- env REDISCLI_AUTH="$ADMIN_PASS" redis-cli --user admin ping 2>/dev/null | tr -d '\r' || true)"
+[ "$auth_ping" = PONG ] || fail "positive control failed: authenticated Redis PING failed (got: $auth_ping)"
+unauth_ping="$(k exec redis-primary-0 -- redis-cli ping 2>&1 || true)"
+grep -qi 'NOAUTH' <<<"$unauth_ping" || fail "Redis did not reject unauthenticated PING with NOAUTH (got: $unauth_ping)"
+echo "   ok: Redis rejects unauthenticated connections with NOAUTH"
+
+# Security check 3 (with positive controls): Redis reaches Redis peer on 6379 and client reaches 1.1.1.1:853,
+# while Redis egress to 1.1.1.1:853 is blocked.
+k exec redis-primary-0 -- nc -z -w 3 redis-replicas-0.redis-headless 6379 >/dev/null 2>&1 \
+  || fail "positive control failed: redis-primary-0 could not reach redis-replicas-0:6379"
+kubectl exec client -- nc -z -w 5 1.1.1.1 853 >/dev/null 2>&1 \
+  || fail "positive control failed: client could not reach 1.1.1.1:853"
+if k exec redis-primary-0 -- nc -z -w 3 1.1.1.1 853 >/dev/null 2>&1; then
   fail "Redis pod reached the internet despite Egress NetworkPolicy"
 fi
-echo "   ok: Egress NetworkPolicy blocks Redis internet access"
+echo "   ok: Egress NetworkPolicy blocks Redis internet access (with peer & client positive controls)"
 
 unbound_ips() { k get pods -l app.kubernetes.io/name=unbound -o jsonpath='{range .items[*]}{.status.podIP}{" "}{.spec.nodeName}{"\n"}{end}'; }
 fill() { while read -r ip _; do for n in "$@"; do dig_at "$ip" "$n" || true; done; done < <(unbound_ips); sleep 2; }
 fill example.com cloudflare.com github.com wikipedia.org kubernetes.io redis.io
+
+# Verify the unbound Service itself over UDP 53, TCP 53, and DNS name.
+unbound_svc_ip="$(k get svc unbound -o jsonpath='{.spec.clusterIP}')"
+svc_ok=0
+for _ in 1 2 3 4 5; do
+  if dig_svc "$unbound_svc_ip" example.com && dig_svc_tcp "$unbound_svc_ip" example.com; then
+    svc_ok=1
+    break
+  fi
+  sleep 2
+done
+[ "$svc_ok" = 1 ] || fail "unbound Service ($unbound_svc_ip) failed UDP or TCP query for example.com"
+svc_hc="$(kubectl exec client -- dig @unbound.dns.svc.cluster.local -p 53 health.check A +short +tries=1 +time=3 2>/dev/null || true)"
+grep -qx '127\.0\.0\.1' <<<"$svc_hc" || fail "unbound.dns.svc.cluster.local health.check returned '$svc_hc'"
+echo "   ok: unbound Service answers UDP 53, TCP 53, and health.check"
 
 # Reads go to the Redis pod on the resolver's node, writes to the primary.
 hints=$(k get endpointslice -l kubernetes.io/service-name=redis-read \
@@ -193,6 +247,33 @@ done
 echo "   ok: redis-read hinted per node; each Redis pod reads for its own node's Unbound; the primary takes writes from all three"
 before=$(dbsize redis-primary-0); [ "${before:-0}" -gt 0 ] || fail "nothing cached in Redis"
 
+# Verify a restarted Unbound pod in Kubernetes actually serves cached reads from Redis
+# and promotes the hit to local memory on repeat query.
+old_unbound_pod="$(k get pods -l app.kubernetes.io/name=unbound -o jsonpath='{.items[0].metadata.name}')"
+existing_unbound_pods="$(k get pods -l app.kubernetes.io/name=unbound -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')"
+k delete pod "$old_unbound_pod" >/dev/null
+new_unbound_pod=""
+for _ in $(seq 1 60); do
+  current_pods="$(k get pods -l app.kubernetes.io/name=unbound -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')"
+  while IFS= read -r cand; do
+    [ -z "$cand" ] && continue
+    if ! grep -qx "$cand" <<<"$existing_unbound_pods" && ready "$cand"; then
+      new_unbound_pod="$cand"
+      break 2
+    fi
+  done <<<"$current_pods"
+  sleep 2
+done
+[ -n "$new_unbound_pod" ] || fail "replacement Unbound pod never became ready"
+new_unbound_ip="$(k get pod "$new_unbound_pod" -o jsonpath='{.status.podIP}')"
+dig_at "$new_unbound_ip" example.com || fail "replacement Unbound pod $new_unbound_pod failed to answer example.com"
+k8s_hits1="$(unbound_stat "$new_unbound_pod" num.query.cachedb)"
+[ "${k8s_hits1:-0}" -gt 0 ] || fail "replacement Unbound pod did not serve example.com from Redis (num.query.cachedb=${k8s_hits1:-0})"
+dig_at "$new_unbound_ip" example.com || fail "replacement Unbound pod $new_unbound_pod failed repeat query"
+k8s_hits2="$(unbound_stat "$new_unbound_pod" num.query.cachedb)"
+[ "${k8s_hits2:-0}" -eq "$k8s_hits1" ] || fail "repeat query on $new_unbound_pod went to Redis again ($k8s_hits1 -> ${k8s_hits2:-0})"
+echo "   ok: restarted Unbound pod $new_unbound_pod served read from Redis (num.query.cachedb=$k8s_hits1) then memory"
+
 echo "2. primary pod deleted"
 k delete pod redis-primary-0 >/dev/null; sleep 5; wait_ready redis-primary-0; sleep 5
 grep -q "seed-primary: rebuilt" <<<"$(k logs redis-primary-0)" || fail "primary did not rebuild"
@@ -215,11 +296,12 @@ while read -r ip node; do
   [ "$node" = "$lost" ] && continue
   dig_at "$ip" github.com || fail "Unbound on $node stopped answering"
 done < <(unbound_ips)
+dig_svc "$unbound_svc_ip" github.com || fail "unbound Service stopped answering while $lost was NotReady"
 for p in redis-replicas-0 redis-replicas-1; do
   [ "$(node_of "$p")" = "$lost" ] && continue
   [ "$(dbsize "$p")" = "$before" ] || fail "surviving $p lost data: $(dbsize "$p") keys"
 done
-echo "   ok: with $lost NotReady, surviving replicas hold $before keys and Unbound answers"
+echo "   ok: with $lost NotReady, surviving replicas hold $before keys and Unbound + Service answer"
 # Non-graceful node shutdown: lets the StatefulSet and Deployment replace pods from the dead node.
 kubectl taint nodes "$lost" node.kubernetes.io/out-of-service=nodeshutdown:NoExecute >/dev/null
 for _ in $(seq 1 60); do n=$(node_of redis-primary-0); [ -n "$n" ] && [ "$n" != "$lost" ] && break; sleep 3; done
@@ -246,6 +328,30 @@ for p in redis-replicas-0 redis-replicas-1; do
   wait_follows "$p"
 done
 echo "   ok: every surviving replica follows $PRIMARY_HOST with master_link_status:up"
+
+# Verify new writes succeed after primary failover and replicate to surviving replicas.
+before_write=$(dbsize redis-primary-0)
+surviving_ip="$(unbound_ips | awk -v lost="$lost" '$2 != lost { print $1; exit }')"
+for wname in iana.org kernel.org; do
+  w_ok=0
+  for _ in 1 2 3 4 5; do
+    if dig_at "$surviving_ip" "$wname"; then w_ok=1; break; fi
+    sleep 2
+  done
+  [ "$w_ok" = 1 ] || fail "post-failover query for $wname failed"
+done
+after_write="$before_write"
+for _ in $(seq 1 15); do
+  after_write=$(dbsize redis-primary-0)
+  [ "${after_write:-0}" -gt "$before_write" ] && break
+  sleep 1
+done
+[ "${after_write:-0}" -gt "$before_write" ] || fail "writes did not reach rescheduled primary ($before_write -> ${after_write:-0})"
+for p in redis-replicas-0 redis-replicas-1; do
+  [ "$(node_of "$p")" = "$lost" ] && continue
+  wait_keys "$p" "$after_write"
+done
+echo "   ok: post-failover writes succeeded ($before_write -> $after_write keys) and replicated"
 
 echo "4. supervisor re-points a detached replica"
 k exec redis-replicas-1 -- env REDISCLI_AUTH="$ADMIN_PASS" redis-cli --user admin replicaof no one >/dev/null

@@ -35,14 +35,11 @@ jobs:
           files=(tests/*.sh scripts/*.sh macOS/*.sh)
           if [ "${#files[@]}" -eq 0 ]; then echo "::error::no shell scripts found"; exit 1; fi
           shellcheck "${files[@]}"
-      - name: shellcheck seed-primary.sh (from the Redis ConfigMap)
+      - name: shellcheck seed-primary.sh
         run: |
-          script="$RUNNER_TEMP/seed-primary.sh"
-          yq 'select(.kind == "ConfigMap") | .data["seed-primary.sh"] | select(. != null)' \
-            kubernetes/redis-configmap.yaml > "$script"
-          if [ ! -s "$script" ]; then echo "::error::no seed-primary.sh in kubernetes/redis-configmap.yaml"; exit 1; fi
+          if [ ! -s kubernetes/seed-primary.sh ]; then echo "::error::missing kubernetes/seed-primary.sh"; exit 1; fi
           # It runs under busybox sh in redis:alpine, so check it as POSIX sh.
-          shellcheck -s sh "$script"
+          shellcheck -s sh kubernetes/seed-primary.sh
       - name: shellcheck cache-warmer.yaml script
         run: |
           script="$RUNNER_TEMP/cache-warmer.sh"
@@ -58,6 +55,10 @@ jobs:
       - name: kubeconform
         run: |
           kubectl kustomize kubernetes > "$RUNNER_TEMP/rendered.yaml"
+          grep -q '^  name: unbound-' "$RUNNER_TEMP/rendered.yaml"
+          grep -q '^  name: redis-' "$RUNNER_TEMP/rendered.yaml"
+          grep -q '^  name: redis-auth-' "$RUNNER_TEMP/rendered.yaml"
+          grep -q '^  name: unbound-auth-' "$RUNNER_TEMP/rendered.yaml"
           cp kubernetes/examples/cache-warmer.yaml "$RUNNER_TEMP/cache-warmer.yaml"
           docker run --rm -v "$RUNNER_TEMP:/w:ro" \
             ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
@@ -76,10 +77,8 @@ jobs:
         run: docker compose -f docker-compose/compose.yaml config --quiet
       - name: unbound config drift
         run: |
-          yq 'select(.kind == "ConfigMap" and .metadata.name == "unbound") | .data["unbound.conf"] | select(. != null)' \
-            kubernetes/unbound-configmap.yaml > "$RUNNER_TEMP/k8s-unbound.conf"
-          if [ ! -s "$RUNNER_TEMP/k8s-unbound.conf" ]; then
-            echo "::error file=kubernetes/unbound-configmap.yaml::no unbound.conf in the unbound ConfigMap"
+          if [ ! -s kubernetes/unbound.conf ]; then
+            echo "::error file=kubernetes/unbound.conf::missing kubernetes/unbound.conf"
             exit 1
           fi
           # All unbound.conf sources must match unbound.conf, except for indentation,
@@ -101,7 +100,7 @@ jobs:
           if [ -d macOS ]; then
             check macOS/unbound.conf macOS/unbound.conf || rc=1
           fi
-          check kubernetes/unbound-configmap.yaml "$RUNNER_TEMP/k8s-unbound.conf" || rc=1
+          check kubernetes/unbound.conf kubernetes/unbound.conf || rc=1
           exit "$rc"
 
   build:
@@ -117,8 +116,8 @@ jobs:
           load: true
           tags: unbound-redis:ci
           no-cache: ${{ inputs.no-cache == true }}
-          cache-from: ${{ inputs.no-cache && '' || 'type=gha' }}
-          cache-to: ${{ inputs.no-cache && '' || 'type=gha,mode=max' }}
+          cache-from: ${{ !inputs.no-cache && 'type=gha' || '' }}
+          cache-to: ${{ !inputs.no-cache && 'type=gha,mode=max' || '' }}
       - name: image checks
         env:
           IMG: unbound-redis:ci
@@ -138,10 +137,19 @@ jobs:
           if docker run --rm --entrypoint /bin/sh "$IMG" -c true 2>/dev/null; then die "the image contains /bin/sh"; fi
 
           # Every binary must be static-pie: no program interpreter, no shared libraries, ET_DYN.
+          # Also extract /usr/share/licenses and verify all shipped license texts.
           bin="$RUNNER_TEMP/bin"; mkdir -p "$bin"
+          licenses_dir="$RUNNER_TEMP/licenses"
           cid="$(docker create "$IMG")"
           for b in unbound unbound-control unbound-checkconf; do docker cp "$cid:/usr/sbin/$b" "$bin/$b"; done
+          docker cp "$cid:/usr/share/licenses" "$licenses_dir"
           docker rm "$cid" > /dev/null
+          for lf in \
+            unbound-redis/LICENSE unbound-redis/NOTICE unbound/LICENSE \
+            musl/COPYRIGHT openssl/LICENSE.txt libevent/LICENSE \
+            hiredis/COPYING expat/COPYING ca-certificates/MPL-2.0.txt; do
+            [ -s "$licenses_dir/$lf" ] || die "missing or empty license file in image: /usr/share/licenses/$lf"
+          done
           for b in "$bin"/*; do
             info="$(file "$b")"; echo "$info"
             case "$info" in *"static-pie linked"*) ;; *) die "$b is not static-pie linked" ;; esac
@@ -151,13 +159,15 @@ jobs:
             if ! grep -Eq '^[[:space:]]*Type:[[:space:]]+DYN ' <<< "$ehdr"; then die "$b is not PIE (Type != DYN)"; fi
           done
 
-          # The image default, the Compose config, the Kubernetes ConfigMap and (if present)
-          # the macOS config must all parse.
-          kubectl kustomize kubernetes \
-            | yq 'select(.kind == "ConfigMap" and .metadata.name == "unbound") | .data["unbound.conf"]' \
-            > "$RUNNER_TEMP/k8s-unbound.conf"
-          if [ ! -s "$RUNNER_TEMP/k8s-unbound.conf" ]; then die "no unbound.conf in the unbound ConfigMap"; fi
-          confs=("$PWD/docker-compose/unbound.conf" "$RUNNER_TEMP/k8s-unbound.conf")
+          # Missing /etc/unbound/secret/cachedb.conf must fail closed.
+          if docker run --rm --entrypoint /usr/sbin/unbound-checkconf "$IMG" /etc/unbound/unbound.conf >/dev/null 2>&1; then
+            die "unbound-checkconf succeeded without /etc/unbound/secret/cachedb.conf"
+          fi
+
+          # The image default, the Compose config, the Kubernetes config and (if present)
+          # the macOS config must all parse when /etc/unbound/secret/cachedb.conf is mounted.
+          if [ ! -s kubernetes/unbound.conf ]; then die "missing kubernetes/unbound.conf"; fi
+          confs=("$PWD/docker-compose/unbound.conf" "$PWD/kubernetes/unbound.conf")
           if [ -d macOS ]; then
             # macOS/up.sh fills in the Redis container's IP at run time; use a documentation IP.
             if ! grep -Eq '^[[:space:]]*redis-server-host:[[:space:]]*REDIS_IP[[:space:]]*$' macOS/unbound.conf; then
@@ -166,9 +176,13 @@ jobs:
             sed 's/REDIS_IP/192.0.2.10/' macOS/unbound.conf > "$RUNNER_TEMP/macos-unbound.conf"
             confs+=("$RUNNER_TEMP/macos-unbound.conf")
           fi
-          docker run --rm --entrypoint /usr/sbin/unbound-checkconf "$IMG" /etc/unbound/unbound.conf
+          docker run --rm \
+            -v "$PWD/docker-compose/cachedb-secret.conf:/etc/unbound/secret/cachedb.conf:ro" \
+            --entrypoint /usr/sbin/unbound-checkconf "$IMG" /etc/unbound/unbound.conf
           for conf in "${confs[@]}"; do
-            docker run --rm -v "$conf:/etc/unbound/unbound.conf:ro" \
+            docker run --rm \
+              -v "$conf:/etc/unbound/unbound.conf:ro" \
+              -v "$PWD/docker-compose/cachedb-secret.conf:/etc/unbound/secret/cachedb.conf:ro" \
               --entrypoint /usr/sbin/unbound-checkconf "$IMG" /etc/unbound/unbound.conf
           done
       - run: docker save unbound-redis:ci -o image.tar
@@ -209,6 +223,7 @@ jobs:
       - run: docker load -i image.tar
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
+          version: v0.33.0
           install_only: true
       - name: tests/k8s-test.sh
         env:

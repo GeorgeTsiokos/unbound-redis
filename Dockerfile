@@ -73,14 +73,18 @@ RUN set -eux; \
     if ! printf '%s\n' "$version" | grep -q -- '--enable-cachedb'; then echo "cachedb not configured" >&2; exit 1; fi; \
     if ! printf '%s\n' "$version" | grep -q '^Linked modules:.*cachedb'; then echo "cachedb module not linked" >&2; exit 1; fi
 
-# Minimal root filesystem: three binaries, CA bundle, nonroot user, and default config.
+# Minimal root filesystem: three binaries, CA bundle, licenses, nonroot user, and default config.
 RUN set -eux; \
-    mkdir -p /rootfs/usr/sbin /rootfs/etc/ssl/certs /rootfs/etc/unbound/secret /rootfs/tmp; \
+    mkdir -p /rootfs/usr/sbin /rootfs/etc/ssl/certs /rootfs/etc/unbound/secret /rootfs/tmp \
+      /rootfs/usr/share/licenses/unbound-redis /rootfs/usr/share/licenses/unbound; \
     cp /out/usr/sbin/unbound /out/usr/sbin/unbound-control /out/usr/sbin/unbound-checkconf /rootfs/usr/sbin/; \
     cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/; \
+    cp "/src/unbound-${UNBOUND_VERSION}/LICENSE" /rootfs/usr/share/licenses/unbound/LICENSE; \
     echo 'nonroot:x:65532:65532:nonroot:/nonexistent:/sbin/nologin' > /rootfs/etc/passwd; \
     echo 'nonroot:x:65532:' > /rootfs/etc/group; \
     chmod 1777 /rootfs/tmp
+COPY LICENSE NOTICE /rootfs/usr/share/licenses/unbound-redis/
+COPY licenses/ /rootfs/usr/share/licenses/
 COPY unbound.conf /rootfs/etc/unbound/unbound.conf
 
 FROM scratch

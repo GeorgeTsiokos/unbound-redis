@@ -9,7 +9,7 @@ Report upstream flaws directly to [NLnet Labs](https://nlnetlabs.nl/security-rep
 ## Image build security
 
 - **PGP-verified source.** [`Dockerfile`](Dockerfile) downloads NLnet Labs' source tarball over HTTPS/TLS 1.2+ (`--proto '=https' --tlsv1.2`), asserts `unbound -V` reports `Version ${UNBOUND_VERSION}`, and fails unless [`keys/releases-g2.asc`](keys/releases-g2.asc) contains solely NLnet Labs release key G2 (`2310 1869 0C4D 903E F419 146A A144 323D EAAC DF45`) with a `VALIDSIG` from that keyring.
-- **Hardened static-PIE binaries on `scratch`.** `unbound`, `unbound-control`, and `unbound-checkconf` are compiled with explicit hardening flags (`-fPIE -fstack-protector-strong -D_FORTIFY_SOURCE=2`, `-static-pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack`) linking musl, OpenSSL, libevent, hiredis, and Expat. Both the build and CI check ELF headers (`readelf`) for `static-pie linked`, `Type: DYN`, and zero dynamic libraries (`NEEDED`) or interpreters (`INTERP`). The final image contains only those binaries, the CA bundle, a default config, and the `nonroot` user.
+- **Hardened static-PIE binaries on `scratch`.** `unbound`, `unbound-control`, and `unbound-checkconf` are compiled with explicit hardening flags (`-fPIE -fstack-protector-strong -D_FORTIFY_SOURCE=2`, `-static-pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack`) linking musl, OpenSSL, libevent, hiredis, and Expat. Both the build and CI check ELF headers (`readelf`) for `static-pie linked`, `Type: DYN`, and zero dynamic libraries (`NEEDED`) or interpreters (`INTERP`). The final image contains only those binaries, the CA bundle, third-party license texts under `/usr/share/licenses/`, a default config, and the `nonroot` user.
 - **Least privilege.** Unbound runs as UID/GID `65532` on port `5353` with `hide-identity` and `hide-version`. Compose drops all capabilities, enforces `read_only: true`, `no-new-privileges:true`, `mem_limit`, and `pids_limit`, and isolates Redis on an `internal: true` network. Kubernetes enforces the `restricted` Pod Security Standard, disables `automountServiceAccountToken`, keeps Redis `/data` in RAM (`emptyDir.medium: Memory`), and applies strict ingress/egress `NetworkPolicy` rules.
 - **Upstream Redis image.** Deployments run the official `redis:8.12-alpine` image pinned by digest in Compose, Kubernetes, and `macOS/up.sh`.
 - **SBOM & vulnerability gating.** `ARG BUILDKIT_SBOM_SCAN_STAGE=true` captures all statically linked Alpine packages in the BuildKit SBOM, and the release workflow gates publication with Grype (`--fail-on high --only-fixed`). Weekly Monday rebuilds (06:23 UTC, `--no-cache`) run the full uncached CI test suite before publishing.
@@ -18,14 +18,14 @@ Report upstream flaws directly to [NLnet Labs](https://nlnetlabs.nl/security-rep
 
 Unbound trusts every record returned by Redis. Each deployment layers three protections on Redis:
 1. **Authentication & ACLs:** Unbound connects as Redis `default` restricted to cache commands (`+get +set +setex +expire +select +ping`), while a separate `admin` ACL user handles replication, probes, and `seed-primary.sh`.
-2. **Per-deployment `secret-seed`:** Unbound keys Redis entries using `secret-seed` from a Secret/mounted include file (`/etc/unbound/secret/*.conf`). Always replace placeholder `change-me-*` credentials and seeds before deploying.
+2. **Per-deployment `secret-seed`:** Unbound keys Redis entries using `secret-seed` from a mounted include file (`/etc/unbound/secret/cachedb.conf`), failing closed at startup if the file is missing. In Kubernetes, `unbound-auth` (`cachedb.conf`) is separate from `redis-auth` so Redis pods never mount Unbound's `secret-seed`. Always replace placeholder `change-me-*` credentials and seeds before deploying.
 3. **Network isolation:**
 
 | Deployment | Network boundary and controls |
 |---|---|
 | Kubernetes | `redis` `NetworkPolicy` allows ingress on TCP `6379` only from `dns` pods labeled `app.kubernetes.io/name` in (`unbound`, `redis`), and egress only to `redis` peers (`6379`), `kube-dns`, and NodeLocal DNSCache (`169.254.20.10/32`). `unbound` `NetworkPolicy` restricts egress to `redis` (`6379`), `kube-dns`, NodeLocal DNSCache, and the configured DoT upstream IPs (`162.159.36.5/32`, `162.159.46.5/32` on TCP `853`). |
 | Docker Compose | Redis runs on an `internal: true` `backend` network (zero internet egress, no published port). DNS binds `127.0.0.1` by default unless `DNS_BIND` is changed. |
-| macOS | Designed for local testing only (`127.0.0.1:1053` by default). `up.sh` generates random ephemeral Redis ACL credentials and `secret-seed` under `~/.local/state/unbound-redis` (`700`/`600` permissions). |
+| macOS | Designed for local testing only (`127.0.0.1:1053` by default). `up.sh` generates random ephemeral Redis ACL credentials and `secret-seed` inside a `0700` state directory (`~/.local/state/unbound-redis`), keeping `admin-password` at `0600` unmounted and mounted config/ACL files at `0755`/`0644` for non-root container UIDs. |
 
 Unbound's `access-control` rules restrict which client subnets may query the resolver.
 

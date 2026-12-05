@@ -41,8 +41,8 @@ IMAGE=unbound-redis:dev tests/k8s-test.sh
 
 | Test | Coverage |
 |---|---|
-| [`tests/compose-test.sh`](tests/compose-test.sh) | Populates Redis; verifies restarted Unbound answers from Redis and promotes repeat hits to local memory; serves stale records during upstream outage; fails uncached lookups during outage; serves hot memory records with both Redis and upstream down. |
-| [`tests/k8s-test.sh`](tests/k8s-test.sh) | Verifies one Unbound and one Redis pod per node with zero PVCs; `PreferSameNode` read locality and primary writes; `NetworkPolicy` ingress and egress isolation; primary rebuild from replica on pod delete and node loss; supervisor re-pointing detached replicas. |
+| [`tests/compose-test.sh`](tests/compose-test.sh) | Populates Redis; verifies restarted Unbound answers from Redis and promotes repeat hits to local memory; serves stale records during upstream outage (both warm and after Unbound restart from Redis); fails uncached lookups during outage; serves hot memory records with both Redis and upstream down; resolves upstream when Redis is down and upstream is healthy. |
+| [`tests/k8s-test.sh`](tests/k8s-test.sh) | Verifies one Unbound and one Redis pod per node with zero PVCs; `unbound` Service UDP/TCP/local resolution; `PreferSameNode` read locality, primary writes, and Redis reads after Unbound pod restart; positive-controlled `NetworkPolicy` and ACL checks; primary rebuild from replica on pod delete and node loss; post-failover writes and replication; supervisor re-pointing detached replicas. |
 
 ### macOS
 
@@ -56,20 +56,20 @@ Required status checks:
 
 | Check | What it verifies |
 |---|---|
-| `lint` | `shellcheck` (including POSIX `sh` check on `seed-primary.sh`), `hadolint`, `kubeconform`, `actionlint`, strict Renovate config validation, `docker compose config`, and the 4-way `unbound.conf` drift check across `unbound.conf`, `docker-compose/unbound.conf`, `macOS/unbound.conf`, and `kubernetes/unbound-configmap.yaml`. |
-| `build` | Builds the image (supports `no-cache` from `release.yml`) and verifies `--enable-cachedb`, `Version`, UID `65532:65532`, absence of `/bin/sh`, `static-pie linked` + PIE `Type: DYN` (`readelf`), and `unbound-checkconf` across all four configs. |
+| `lint` | `shellcheck` (including POSIX `sh` check on `kubernetes/seed-primary.sh`), `hadolint`, `kubeconform`, `actionlint`, strict Renovate config validation, `docker compose config`, and the 4-way `unbound.conf` drift check across `unbound.conf`, `docker-compose/unbound.conf`, `macOS/unbound.conf`, and `kubernetes/unbound.conf`. |
+| `build` | Builds the image (supports `no-cache` from `release.yml`) and verifies `--enable-cachedb`, `Version`, UID `65532:65532`, absence of `/bin/sh`, `static-pie linked` + PIE `Type: DYN` (`readelf`), `/usr/share/licenses/`, fail-closed `unbound-checkconf` without `/etc/unbound/secret/cachedb.conf`, and `unbound-checkconf` across all four configs with a secret mounted. |
 | `compose` | Runs `tests/compose-test.sh`. |
 | `kubernetes` | Runs `tests/k8s-test.sh`. |
 | `dco` | Verifies every non-bot commit carries `Signed-off-by:` (exempting only `dependabot[bot]` and `renovate[bot]` PRs with their exact bot emails). |
 
 ## Dependencies
 
-- **Unbound and macOS Redis ([Renovate](renovate.json)):** Updates `ARG UNBOUND_VERSION` in [`Dockerfile`](Dockerfile) from NLnet Labs releases, updates digest-pinned `ghcr.io/georgetsiokos/unbound-redis` references in [`docker-compose/compose.yaml`](docker-compose/compose.yaml), [`kubernetes/unbound-deployment.yaml`](kubernetes/unbound-deployment.yaml), and [`macOS/up.sh`](macOS/up.sh), and updates the digest-pinned `REDIS_IMAGE` in `macOS/up.sh`.
+- **Unbound, macOS Redis, test/example images, and CI tool images ([Renovate](renovate.json)):** Updates `ARG UNBOUND_VERSION` in [`Dockerfile`](Dockerfile) from NLnet Labs releases, pins and updates `ghcr.io/georgetsiokos/unbound-redis` digests in [`docker-compose/compose.yaml`](docker-compose/compose.yaml), [`kubernetes/unbound-deployment.yaml`](kubernetes/unbound-deployment.yaml), and [`macOS/up.sh`](macOS/up.sh) (adding `@sha256:...` digests after the first release), and updates digest-pinned `REDIS_IMAGE` (`macOS/up.sh`), `busybox` (`kubernetes/examples/cache-warmer.yaml`), `alpine` (`tests/*.sh`), and CI container tool images (`.github/workflows/ci.yml`, `.github/workflows/release.yml`).
 - **Everything else ([Dependabot](.github/dependabot.yml)):** Updates the Alpine builder digest, GitHub Actions SHAs, and digest-pinned Redis in Docker Compose and Kubernetes.
 
 ## Automated releases
 
-Maintainers do not tag releases manually. [`.github/workflows/release.yml`](.github/workflows/release.yml) runs after an uncached CI pass on `main` (skipping docs-only pushes), every Monday at 06:23 UTC (to relink patched Alpine static libraries), and on manual dispatch from `main`. It builds and smoke-tests `linux/amd64` and `linux/arm64` natively, scans the build-stage SPDX SBOM with Grype (`--fail-on high --only-fixed`), merges the multi-arch manifest on `ghcr.io/georgetsiokos/unbound-redis`, attaches BuildKit SBOM and SLSA provenance plus a GitHub provenance attestation, and signs with `cosign` inside the `release` environment (`main`-only).
+Maintainers do not tag releases manually. [`.github/workflows/release.yml`](.github/workflows/release.yml) runs after an uncached CI pass on `main` (on pushes touching image build inputs), every Monday at 06:23 UTC (to relink patched Alpine static libraries), and on manual dispatch from `main`. It builds and smoke-tests `linux/amd64` and `linux/arm64` natively, scans the build-stage SPDX SBOM with Grype (`--fail-on high --only-fixed`), pushes and signs the immutable multi-arch manifest on `ghcr.io/georgetsiokos/unbound-redis` (with BuildKit SBOM, SLSA provenance, GitHub provenance attestation, and `cosign` inside the `release` environment) **before** moving floating tags (`<version>`, `<major.minor>`, `latest`, and `sha-<12>`).
 
 Published tags:
 - `<unbound version>-r<YYYYMMDD>.<run number>.<run attempt>` (immutable, e.g., `1.26.2-r20261204.17.1`)

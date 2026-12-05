@@ -1,6 +1,7 @@
 # Two read-only Redis replicas, no PersistentVolumes.
-# Probes check only the local Redis: a replica keeps serving reads and keeps its data
-# while the primary is away, instead of being marked unready or restarted empty.
+# Initial readiness requires an active sync from the primary so an unsynced empty replica
+# cannot enter redis-read. Once synced (/data/.synced), the replica stays Ready and serves
+# stale reads while the primary is away instead of being pulled from redis-read.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -46,19 +47,38 @@ spec:
         - name: redis
           image: redis:8.12-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
           # A short name: it resolves through the pod's DNS search path in any
-          # namespace and cluster domain.
+          # namespace and cluster domain. Clear /data/.synced on start so readiness
+          # waits for the initial sync from the primary before serving reads.
           command:
-            - redis-server
-            - /etc/redis/redis.conf
-            - --replicaof
-            - redis-primary-0.redis-headless
-            - "6379"
+            - /bin/sh
+            - -c
+            - rm -f /data/.synced && exec redis-server /etc/redis/redis.conf --replicaof redis-primary-0.redis-headless 6379
           ports:
             - name: redis
               containerPort: 6379
           readinessProbe:
             exec:
-              command: ["/bin/sh", "-c", "REDISCLI_AUTH=\"$(cat /etc/redis-secret/admin-password)\" redis-cli --user admin ping | grep -q PONG"]
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  REDISCLI_AUTH="$(cat /etc/redis-secret/admin-password)"
+                  export REDISCLI_AUTH
+                  info="$(redis-cli --user admin info replication | tr -d '\r')"
+                  if printf '%s\n' "$info" | grep -qx 'master_link_status:up' && printf '%s\n' "$info" | grep -qx 'master_sync_in_progress:0'; then
+                    : > /data/.synced
+                    exit 0
+                  fi
+                  if [ -f /data/.synced ]; then
+                    if printf '%s\n' "$info" | grep -qx 'role:master'; then
+                      exit 0
+                    fi
+                    if printf '%s\n' "$info" | grep -qx 'role:slave' && printf '%s\n' "$info" | grep -qx 'master_sync_in_progress:0'; then
+                      exit 0
+                    fi
+                  fi
+                  exit 1
             periodSeconds: 5
             timeoutSeconds: 3
           livenessProbe:

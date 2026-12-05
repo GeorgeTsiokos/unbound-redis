@@ -5,8 +5,9 @@ Plain Kustomize manifests for three Unbound resolvers backed by a single shared 
 Requires Kubernetes 1.34 or newer for `trafficDistribution: PreferSameNode` (beta in 1.34, GA in 1.35).
 
 ```sh
-# 1. Set your Gateway location (see "Set the Gateway location" below).
-# 2. Apply all manifests into the dns namespace.
+# 1. Replace every change-me-* placeholder in kubernetes/secrets/* (keep passwords matching).
+# 2. Set your Gateway location in kubernetes/unbound.conf (see "Set the Gateway location" below).
+# 3. Apply all manifests into the dns namespace.
 kubectl apply -k kubernetes/
 ```
 
@@ -16,19 +17,19 @@ kubectl apply -k kubernetes/
 
 Listed in the order [`kustomization.yaml`](kustomization.yaml) applies them:
 
-- **[`kustomization.yaml`](kustomization.yaml)** targets the `dns` namespace and lists the resources below. Add an `images:` override here if you run a custom Unbound build.
+- **[`kustomization.yaml`](kustomization.yaml)** targets the `dns` namespace, lists the static manifests, and defines `configMapGenerator` (`unbound`, `redis`) and `secretGenerator` (`redis-auth`, `unbound-auth`) with content-hash suffixes so editing configs or secrets automatically triggers rolling updates. Add an `images:` override here if you run a custom Unbound build.
 - **[`namespace.yaml`](namespace.yaml)** creates the `dns` namespace with the `restricted` Pod Security Standard enforced. Every pod runs non-root with a read-only root filesystem, all capabilities dropped, and `automountServiceAccountToken: false`.
-- **[`redis-secret.yaml`](redis-secret.yaml)** holds placeholder credentials (`users.acl` for `default` cache-only and `admin` users, `replication.conf`, `admin-password`) and `unbound-cachedb.conf` (`secret-seed` and Redis passwords). Replace all `change-me-*` values before applying.
-- **[`redis-configmap.yaml`](redis-configmap.yaml)** provides `redis.conf` (memory-only, `maxmemory 64mb`, `volatile-ttl` eviction, `aclfile` + replication auth, diskless socket replication, and `replica-serve-stale-data yes`) and `seed-primary.sh` (POSIX `sh` for busybox in `redis:8-alpine`, authenticating via `REDISCLI_AUTH` and `--user admin`). Because a restarted primary boots without disk state, `seed-primary.sh` searches for a replica that still holds keys, starts Redis as a replica of it to copy the cache (capped at 120 seconds before falling back to `replicaof no one` and starting empty), and then runs a supervision loop every 15 seconds to repoint any drifted or standalone `redis-replicas-N` pod back to `redis-primary-0.redis-headless`.
+- **[`secrets/`](secrets/)** holds placeholder credentials for two separate Secrets so Redis never mounts Unbound's `secret-seed`: `redis-auth` ([`secrets/users.acl`](secrets/users.acl), [`secrets/replication.conf`](secrets/replication.conf), [`secrets/admin-password`](secrets/admin-password)) and `unbound-auth` ([`secrets/cachedb.conf`](secrets/cachedb.conf)). Replace all `change-me-*` values before applying.
+- **[`redis.conf`](redis.conf)** and **[`seed-primary.sh`](seed-primary.sh)** (packaged into the `redis` `ConfigMap`) configure memory-only Redis (`maxmemory 64mb`, `volatile-ttl` eviction, `aclfile` + replication auth, diskless socket replication, `replica-serve-stale-data yes`) and the primary's POSIX `sh` entrypoint. Because a restarted primary boots without disk state, `seed-primary.sh` distinguishes empty replicas from unreachable ones, copies keys from a surviving replica within `SEED_TIMEOUT` (default 120s), verifies promotion to `role:master` before logging readiness, and supervises replicas every 15s (repointing drifted replicas and resetting replication links stuck down for 30s+).
 - **[`redis-services.yaml`](redis-services.yaml)** defines three Services using short names resolved through each pod's DNS search path:
   - `redis-headless` gives pods stable DNS names (`redis-primary-0.redis-headless`, `redis-replicas-N.redis-headless`) and sets `publishNotReadyAddresses: true` so `seed-primary.sh` can always reach replicas.
   - `redis-primary` routes Unbound writes to the primary.
   - `redis-read` routes Unbound reads across all Redis pods (primary included) with `trafficDistribution: PreferSameNode`. It deliberately avoids `internalTrafficPolicy: Local`, which would drop reads on a node with no ready Redis pod instead of falling back.
 - **[`redis-primary.yaml`](redis-primary.yaml)** runs a single-pod StatefulSet using `seed-primary.sh`, digest-pinned `redis:8.12-alpine`, `automountServiceAccountToken: false`, and memory-backed `/data` (`emptyDir.medium: Memory`, `sizeLimit: 64Mi`). Its readiness probe requires `role:master`, preventing `redis-primary` from sending writes while the pod is still syncing from a replica.
-- **[`redis-replicas.yaml`](redis-replicas.yaml)** runs a two-pod StatefulSet with `--replicaof redis-primary-0.redis-headless 6379`, digest-pinned `redis:8.12-alpine`, `automountServiceAccountToken: false`, and memory-backed `/data`. Probes check only local Redis liveness so replicas stay ready and serve stale reads while the primary is absent. Both Redis StatefulSets share preferred pod anti-affinity on `kubernetes.io/hostname` so one Redis pod lands per node during normal operation while allowing co-location after a node loss.
+- **[`redis-replicas.yaml`](redis-replicas.yaml)** runs a two-pod StatefulSet with `--replicaof redis-primary-0.redis-headless 6379`, digest-pinned `redis:8.12-alpine`, `automountServiceAccountToken: false`, and memory-backed `/data`. Readiness requires an initial completed sync (`master_link_status:up` and `master_sync_in_progress:0`, recording `/data/.synced`) so an empty unsynced replica never enters `redis-read`; once synced, the replica stays Ready and serves stale reads if the primary later goes down. Both Redis StatefulSets share preferred pod anti-affinity on `kubernetes.io/hostname` so one Redis pod lands per node during normal operation while allowing co-location after a node loss.
 - **[`redis-pdb.yaml`](redis-pdb.yaml)** sets `maxUnavailable: 1` so voluntary drains take down at most one Redis pod at a time.
-- **[`unbound-configmap.yaml`](unbound-configmap.yaml)** configures Unbound on port 5353 with `cachedb`, a small in-memory LRU (`msg-cache-size: 2m`, `rrset-cache-size: 4m`), `prefetch`, `serve-expired`, writes to `redis-primary`, reads from `redis-read`, and DoT forwarding to Gateway.
-- **[`unbound-deployment.yaml`](unbound-deployment.yaml)** runs three Unbound pods using `DoNotSchedule` topology spread constraints across both `topology.kubernetes.io/zone` and `kubernetes.io/hostname`, with `matchLabelKeys: [pod-template-hash]` (preventing rollout stacking) plus `nodeAffinityPolicy: Honor` and `nodeTaintsPolicy: Honor` (allowing replacement pods to schedule after a node loss). Apply manifests only after all worker nodes are `Ready`, or restart the Deployment afterward so pods do not stack on early-ready nodes. Probes are TCP on 5353 because the image contains no shell and an upstream outage must not remove resolvers from the Service.
+- **[`unbound.conf`](unbound.conf)** (packaged into the `unbound` `ConfigMap`) configures Unbound on port 5353 with `cachedb`, a small in-memory LRU (`msg-cache-size: 2m`, `rrset-cache-size: 4m`), `prefetch`, `serve-expired`, writes to `redis-primary`, reads from `redis-read`, strict `/etc/unbound/secret/cachedb.conf` include, and DoT forwarding to Gateway.
+- **[`unbound-deployment.yaml`](unbound-deployment.yaml)** runs three Unbound pods using a `ScheduleAnyway` spread across `topology.kubernetes.io/zone` (so clusters without zone labels still schedule cleanly) and `DoNotSchedule` across `kubernetes.io/hostname` (one pod per node), with `matchLabelKeys: [pod-template-hash]` plus `nodeAffinityPolicy: Honor` and `nodeTaintsPolicy: Honor`. A single `projected` volume mounts `unbound.conf` and `secret/cachedb.conf` under `/etc/unbound` (no `subPath`), so `kubectl apply -k kubernetes/` rolls pods automatically whenever config or secrets change. Apply manifests only after all worker nodes are `Ready`, or restart the Deployment afterward so pods do not stack on early-ready nodes. Probes are TCP on 5353 because the image contains no shell and an upstream outage must not remove resolvers from the Service.
 - **[`unbound-service.yaml`](unbound-service.yaml)** exposes port 53 targeting pod port 5353 with `trafficDistribution: PreferSameZone` (use the `PreferClose` alias on older clusters that lack `PreferSameZone`).
 - **[`unbound-pdb.yaml`](unbound-pdb.yaml)** sets `minAvailable: 2` through voluntary disruptions.
 - **[`network-policy.yaml`](network-policy.yaml)** enforces the Redis trust boundary (see [Trust boundary](#trust-boundary)).
@@ -58,7 +59,9 @@ If you raise Redis `maxmemory`, scale the Redis memory request, limit, and `/dat
 
 ## Trust boundary
 
-Unbound trusts whatever records it reads from Redis. [`redis-secret.yaml`](redis-secret.yaml) enforces Redis ACL authentication (`default` restricted to cache commands; `admin` for replication, probes, and `seed-primary.sh`) plus a private `secret-seed` for cache keys. Replace all `change-me-*` placeholders before deploying.
+Unbound trusts whatever records it reads from Redis. [`secrets/`](secrets/) enforces Redis ACL authentication (`default` restricted to cache commands; `admin` for replication, probes, and `seed-primary.sh`) in `redis-auth` and a private `secret-seed` in `unbound-auth` (so Redis never mounts Unbound's `secret-seed`). Replace all `change-me-*` placeholders before deploying.
+
+> **Redis failure mode & observability:** Unbound fails closed at startup if `/etc/unbound/secret/cachedb.conf` is missing, but fails open at runtime if Redis becomes unreachable (answering hot names from memory and resolving misses upstream so DNS stays up). Monitor `redis-primary` / `redis-replicas` readiness, `seed-primary:` logs, and Unbound `cachedb` connection errors or stagnant `num.query.cachedb` counters so a dead Redis tier is never silent.
 
 [`network-policy.yaml`](network-policy.yaml) enforces both ingress and egress restrictions:
 
@@ -69,18 +72,17 @@ NetworkPolicies require an enforcing CNI (such as Calico, Cilium, or kindnet in 
 
 ## Set the Gateway location
 
-In [`unbound-configmap.yaml`](unbound-configmap.yaml), replace `your-location-id` on both `forward-addr` lines with your Gateway DNS location's DoT subdomain (Zero Trust dashboard > DNS locations > your location > DoT hostname):
+In [`unbound.conf`](unbound.conf), replace `your-location-id` on both `forward-addr` lines with your Gateway DNS location's DoT subdomain (Zero Trust dashboard > DNS locations > your location > DoT hostname):
 
 ```text
 forward-addr: 162.159.36.5@853#your-location-id.cloudflare-gateway.com
 forward-addr: 162.159.46.5@853#your-location-id.cloudflare-gateway.com
 ```
 
-Re-apply the manifests and restart Unbound so pods load the updated ConfigMap:
+Re-apply the manifests (`configMapGenerator` updates the ConfigMap hash and rolls Unbound automatically):
 
 ```sh
 kubectl apply -k kubernetes/
-kubectl -n dns rollout restart deployment/unbound
 ```
 
 ## Point CoreDNS at Unbound
@@ -92,7 +94,7 @@ kubectl -n dns get service unbound -o jsonpath='{.spec.clusterIP}'
 kubectl -n kube-system edit configmap coredns
 ```
 
-In the Corefile, replace `forward . /etc/resolv.conf` with `forward . <ClusterIP>`. CoreDNS reloads the Corefile automatically within a couple of minutes. If your pod CIDR falls outside the private ranges listed in [`unbound-configmap.yaml`](unbound-configmap.yaml), add it there first or Unbound will refuse queries from CoreDNS.
+In the Corefile, replace `forward . /etc/resolv.conf` with `forward . <ClusterIP>`. CoreDNS reloads the Corefile automatically within a couple of minutes. If your pod CIDR falls outside the private ranges listed in [`unbound.conf`](unbound.conf), add it there first or Unbound will refuse queries from CoreDNS.
 
 ## Keeping mission-critical names warm
 

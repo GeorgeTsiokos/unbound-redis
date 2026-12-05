@@ -5,7 +5,7 @@ For repository owners setting up a fresh clone or fork, in order:
 1. Run [`scripts/configure-github.sh`](scripts/configure-github.sh) after the initial commit is on `main` (pass `--dry-run` first to inspect API calls; safe to rerun):
 
    ```sh
-   CF_GATEWAY_ID=your-location-id scripts/configure-github.sh
+   CF_GATEWAY_ID=<your-location-id> scripts/configure-github.sh
    ```
 
    This configures repository metadata, squash-only merges, security features, SHA-pinned Actions policy, fork PR contributor approval, the `main`-only `release` deployment environment, the `main` ruleset, and the Actions `CF_GATEWAY_ID` secret (not exposed to Dependabot).

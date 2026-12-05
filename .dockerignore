@@ -3,4 +3,8 @@
 !keys
 keys/*
 !keys/releases-g2.asc
+!LICENSE
+!NOTICE
+!licenses
+!licenses/**
 !unbound.conf

@@ -33,6 +33,8 @@ case "$UPSTREAM" in
   gateway)
     if [ -z "${CF_GATEWAY_ID:-}" ]; then
       die "set CF_GATEWAY_ID to your Gateway DNS location's DoT subdomain, or set UPSTREAM=cloudflare-dns"
+    elif [ "$CF_GATEWAY_ID" = "your-location-id" ]; then
+      die "CF_GATEWAY_ID cannot be the placeholder 'your-location-id'"
     elif ! [[ "$CF_GATEWAY_ID" =~ ^[A-Za-z0-9-]+$ ]]; then
       die "CF_GATEWAY_ID may only contain letters, digits and hyphens"
     fi
@@ -57,9 +59,13 @@ for name in "$UNBOUND_NAME" "$REDIS_NAME"; do
 done
 
 # Generate ephemeral per-run credentials and cache secret seed.
+# Keep $STATE_DIR at 0700 as the host-user boundary and $STATE_DIR/admin-password at 0600
+# (unmounted), while mounted directories/files are 0755/0644 so container UIDs 999 and 65532
+# can read them across virtiofs.
 umask 077
 mkdir -p "$STATE_DIR/conf/secret" "$STATE_DIR/redis"
-chmod 700 "$STATE_DIR" "$STATE_DIR/conf" "$STATE_DIR/conf/secret" "$STATE_DIR/redis"
+chmod 700 "$STATE_DIR"
+chmod 755 "$STATE_DIR/conf" "$STATE_DIR/conf/secret" "$STATE_DIR/redis"
 unbound_pass="$(openssl rand -hex 16)"
 admin_pass="$(openssl rand -hex 16)"
 secret_seed="$(openssl rand -hex 16)"
@@ -67,8 +73,9 @@ cat > "$STATE_DIR/redis/users.acl" <<EOF
 user default on >${unbound_pass} ~* -@all +get +set +setex +expire +select +ping
 user admin on >${admin_pass} ~* &* +@all
 EOF
-printf '%s\n' "$admin_pass" > "$STATE_DIR/redis/admin-password"
-chmod 600 "$STATE_DIR/redis/users.acl" "$STATE_DIR/redis/admin-password"
+printf '%s\n' "$admin_pass" > "$STATE_DIR/admin-password"
+chmod 600 "$STATE_DIR/admin-password"
+chmod 644 "$STATE_DIR/redis/users.acl"
 
 echo "Starting Redis..."
 container run -d --name "$REDIS_NAME" \
@@ -125,7 +132,7 @@ cachedb:
     secret-seed: "${secret_seed}"
     redis-server-password: "${unbound_pass}"
 EOF
-chmod 600 "$conf" "$STATE_DIR/conf/secret/cachedb.conf"
+chmod 644 "$conf" "$STATE_DIR/conf/secret/cachedb.conf"
 
 echo "Starting Unbound..."
 # A directory mount: single-file mounts are not supported.

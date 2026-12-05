@@ -34,7 +34,7 @@ Both incidents share the same vulnerability: when an upstream DNS server stops a
   |    Unbound    |----------------->|  0 ms reply        |
   +---------------+                  +--------------------+
      |         |
-     | miss    | expired & upstream dead (serve-expired)
+     | miss    | expired (serve-expired, client-timeout 0)
      v         +-------------------->+--------------------+
   +---------------+   cache hit      | immediate stale    |
   | Redis cluster |----------------->| reply (TTL 30s) +  |
@@ -52,8 +52,8 @@ Both incidents share the same vulnerability: when an upstream DNS server stops a
    Cached records live in Redis across all Unbound resolvers (with `PreferSameNode` local reads and a primary/replica topology on Kubernetes). A resolver restart, rollout, or pod reschedule no longer wipes the cache.
 2. **Proactive background refresh (`prefetch: yes`):**
    Any query arriving in the last 10% of a record's TTL triggers an asynchronous upstream refresh in the background while returning the valid cached record immediately. Active names stay fresh without exposing callers to upstream latency.
-3. **Immediate stale responses during outages (`serve-expired`, RFC 8767):**
-   With `serve-expired: yes`, `serve-expired-ttl: 86400`, `serve-expired-reply-ttl: 30`, `serve-expired-client-timeout: 0`, and `cachedb-check-when-serve-expired: yes`, Unbound answers **immediately** from memory or Redis (`client-timeout: 0`) whenever upstream DNS is unreachable, instead of making the client wait on timeouts:
+3. **Immediate stale responses (`serve-expired`, RFC 8767):**
+   With `serve-expired: yes`, `serve-expired-ttl: 86400`, `serve-expired-reply-ttl: 30`, `serve-expired-client-timeout: 0`, and `cachedb-check-when-serve-expired: yes`, Unbound answers **immediately** from memory or Redis whenever a cached record has expired—even when upstream is healthy—and triggers an asynchronous upstream refresh in the background. When upstream DNS is unreachable, clients receive a valid IP immediately instead of waiting on timeouts (if you prefer waiting for upstream first and serving stale only after a timeout, set `serve-expired-client-timeout: 1800`):
    - **Windows trading blotter:** Receives a valid IP instantly instead of stalling indefinitely on an unrecoverable blank screen.
    - **AKS APIs:** Connect to healthy Private Endpoints on the first attempt instead of triggering retry/backoff cascades and breaching SLAs.
 4. **App-team dependency warming (`CronJob` in the app's own namespace):**
@@ -90,6 +90,7 @@ In a corporate environment with trusted internal DNS servers (such as corporate 
 
 ## Known Boundaries
 
+- **First query after expiry gets one stale reply (`serve-expired-client-timeout: 0`):** Even when upstream DNS is healthy, the first lookup after a record's TTL lapses returns the stale cached record (TTL `30`) while refreshing asynchronously in the background; subsequent queries receive the refreshed answer. If strict post-expiry freshness matters more than zero tail latency on cold/expired names, set `serve-expired-client-timeout: 1800` (RFC 8767 default recommendation).
 - **Uncached names still fail during an outage:** A hostname never resolved (or evicted after `serve-expired-ttl` expires) cannot be synthesized when upstream DNS is down. This is why mission-critical names belong in an app team's cache-warmer `ConfigMap`.
 - **Stale window (`serve-expired-ttl`):** Set to `86400` seconds (24 hours) by default. Lower it for rapidly rotating DNS targets, or raise it if upstream outages can last longer than a day.
 - **Plain DNS trust:** Only use `forward-tls-upstream: no` over a trusted private network; on untrusted networks without a local DNSSEC validator, spoofed responses will be cached in Redis.

@@ -43,7 +43,7 @@ On Kubernetes, every Unbound pod writes to `redis-primary` and reads from `redis
 | Folder | When to use | Guide |
 |---|---|---|
 | [`docker-compose/`](docker-compose/) | Single Docker host. | [docker-compose/README.md](docker-compose/README.md) |
-| [`kubernetes/`](kubernetes/) | Cluster of 3+ nodes (Kubernetes 1.34+) with one resolver and one Redis pod per node. | [kubernetes/README.md](kubernetes/README.md) |
+| [`kubernetes/`](kubernetes/) | Cluster of 3+ nodes (Kubernetes 1.34+) with one resolver and one Redis pod per node (spread across zones when labeled). | [kubernetes/README.md](kubernetes/README.md) |
 | [`macOS/`](macOS/) | Local testing via Apple [`container`](https://github.com/apple/container) on macOS 26 (Apple silicon). | [macOS/README.md](macOS/README.md) |
 
 ## Image
@@ -62,7 +62,7 @@ The resulting binaries (`unbound`, `unbound-control`, `unbound-checkconf`) are s
 
 *Version numbers in examples here and in [SECURITY.md](SECURITY.md) are illustrative and are not updated by Renovate.*
 
-Images target `linux/amd64` and `linux/arm64`, built and smoke-tested on native runners (including `ARG BUILDKIT_SBOM_SCAN_STAGE=true` build-stage SBOM capture and a Grype vulnerability gate against fixable High/Critical CVEs) before merging into one multi-arch manifest. Releases publish after an uncached CI pass on `main` (skipping docs-only pushes), every Monday at 06:23 UTC for patched static libraries, and on manual dispatch from `main`. Pin an immutable tag or digest in production.
+Images target `linux/amd64` and `linux/arm64`, built and smoke-tested on native runners (including `ARG BUILDKIT_SBOM_SCAN_STAGE=true` build-stage SBOM capture and a Grype vulnerability gate against fixable High/Critical CVEs) before merging into one multi-arch manifest. Releases publish after an uncached CI pass on `main` (on pushes touching image build inputs), every Monday at 06:23 UTC for patched static libraries, and on manual dispatch from `main`. Pin an immutable tag or digest in production.
 
 Verify signature ([cosign](https://docs.sigstore.dev/cosign/) v3) and build provenance ([GitHub CLI](https://cli.github.com/)):
 
@@ -79,13 +79,13 @@ See [SECURITY.md](SECURITY.md) for BuildKit SBOM inspection, trust boundaries, a
 
 ## Configuration
 
-Each deployment forwards upstream queries via a single `forward-addr` directive:
+Each deployment forwards upstream queries via two redundant `forward-addr` directives:
 
 | Deployment | How to configure |
 |---|---|
 | Gateway location ID | Zero Trust dashboard > DNS locations > your location > DoT hostname (`<id>.cloudflare-gateway.com`) |
 | Docker Compose | Edit `forward-addr` in [`docker-compose/unbound.conf`](docker-compose/unbound.conf) |
-| Kubernetes | Edit `forward-addr` in [`kubernetes/unbound-configmap.yaml`](kubernetes/unbound-configmap.yaml) |
+| Kubernetes | Edit `forward-addr` in [`kubernetes/unbound.conf`](kubernetes/unbound.conf) |
 | macOS | Pass `CF_GATEWAY_ID=<id> ./up.sh` |
 
 Default shipped lines:
@@ -108,7 +108,7 @@ Because Gateway enforces filtering and validates DNSSEC upstream, Unbound runs w
 ### Zero Trust Gateway behavior
 
 - **Log and policy granularity:** Gateway sees only cache misses originating from the resolver's address, so Gateway DNS logs and per-client/device policies lose individual client visibility.
-- **Policy propagation delay:** Domains newly blocked in Zero Trust continue resolving from cache until their cached TTL expires (and longer if `serve-expired` triggers during an upstream outage).
+- **Policy propagation delay:** Domains newly blocked in Zero Trust continue resolving from cache until their cached TTL expires. Because `serve-expired-client-timeout` is `0`, the first query after expiry also receives a stale cached answer immediately while Unbound refreshes in the background (so policy changes take effect on the following query, or up to `serve-expired-ttl` during an upstream outage).
 
 ## Contributing and security
 

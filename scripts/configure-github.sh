@@ -36,9 +36,15 @@ done
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WARNINGS=0
 
-if [ -n "${CF_GATEWAY_ID:-}" ] && ! [[ "$CF_GATEWAY_ID" =~ ^[A-Za-z0-9-]+$ ]]; then
-  echo "error: CF_GATEWAY_ID may only contain letters, digits and hyphens" >&2
-  exit 1
+if [ -n "${CF_GATEWAY_ID:-}" ]; then
+  if [ "$CF_GATEWAY_ID" = "your-location-id" ]; then
+    echo "error: CF_GATEWAY_ID cannot be the placeholder 'your-location-id'" >&2
+    exit 1
+  fi
+  if ! [[ "$CF_GATEWAY_ID" =~ ^[A-Za-z0-9-]+$ ]]; then
+    echo "error: CF_GATEWAY_ID may only contain letters, digits and hyphens" >&2
+    exit 1
+  fi
 fi
 if [ -n "$HOMEPAGE" ] && ! [[ "$HOMEPAGE" =~ ^https?://[^\"\\[:space:]]+$ ]]; then
   echo "error: HOMEPAGE must be an http(s) URL without quotes, backslashes or whitespace" >&2
@@ -120,20 +126,22 @@ section "4. Actions policy"
 
 # Every third-party `uses:` in the workflows, as an allowlist pattern.
 # Local (./) and docker:// references are skipped; actions/* is GitHub-owned.
-PATTERNS=()
-while IFS= read -r pattern; do
-  [ -n "$pattern" ] && PATTERNS+=("$pattern")
-done < <(
+raw_patterns="$(
   cat "$ROOT"/.github/workflows/*.yml |
     sed -n 's/^[[:space:]-]*uses:[[:space:]]*\([^[:space:]#]*\).*/\1/p' |
     grep -Ev '^(\./|docker://|actions/)' |
     sed -E 's/@.*$//' |
     awk -F/ '{ if (NF > 2) print $1 "/" $2 "/*"; else print $0 "@*" }' |
     sort -u
-)
+)"
+PATTERNS=()
+while IFS= read -r pattern; do
+  [ -n "$pattern" ] && PATTERNS+=("$pattern")
+done <<< "$raw_patterns"
 
 if [ "${#PATTERNS[@]}" -eq 0 ]; then
-  warn "no third-party actions found in .github/workflows; patterns_allowed will be empty"
+  echo "error: no third-party actions found in .github/workflows; refusing to apply an empty patterns_allowed allowlist" >&2
+  exit 1
 fi
 echo "patterns_allowed derived from .github/workflows/*.yml:"
 printf '  %s\n' "${PATTERNS[@]}"
@@ -143,11 +151,22 @@ for p in "${PATTERNS[@]}"; do
   PATTERNS_JSON="${PATTERNS_JSON:+$PATTERNS_JSON,}\"$p\""
 done
 
-if ! api PUT "repos/$REPO/actions/permissions" \
-  '{"enabled":true,"allowed_actions":"selected","sha_pinning_required":true}'; then
-  warn "sha_pinning_required rejected; retrying without it"
+if [ "$DRY_RUN" = 1 ]; then
   api PUT "repos/$REPO/actions/permissions" \
-    '{"enabled":true,"allowed_actions":"selected"}'
+    '{"enabled":true,"allowed_actions":"selected","sha_pinning_required":true}'
+else
+  perm_err=""
+  if ! perm_err="$(printf '%s' '{"enabled":true,"allowed_actions":"selected","sha_pinning_required":true}' \
+    | "$GH" api --method PUT "repos/$REPO/actions/permissions" --input - 2>&1 >/dev/null)"; then
+    if grep -q '422' <<< "$perm_err" && grep -qi 'sha_pinning_required' <<< "$perm_err"; then
+      warn "sha_pinning_required rejected (HTTP 422); retrying without it"
+      api PUT "repos/$REPO/actions/permissions" \
+        '{"enabled":true,"allowed_actions":"selected"}'
+    else
+      echo "error: PUT repos/$REPO/actions/permissions failed: $perm_err" >&2
+      exit 1
+    fi
+  fi
 fi
 api PUT "repos/$REPO/actions/permissions/selected-actions" \
   "{\"github_owned_allowed\":true,\"verified_allowed\":false,\"patterns_allowed\":[$PATTERNS_JSON]}"
@@ -158,16 +177,16 @@ api_soft "fork PR contributor approval" PUT "repos/$REPO/actions/permissions/for
 
 # --------------------------------------------------------------------------
 section "5. Release environment (restricted to main)"
-api_soft "release environment" PUT "repos/$REPO/environments/release" \
-  '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' || true
+api PUT "repos/$REPO/environments/release" \
+  '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
 if [ "$DRY_RUN" = 1 ]; then
   echo "(dry run: would ensure branch policy {\"name\":\"main\",\"type\":\"branch\"} on repos/$REPO/environments/release/deployment-branch-policies)"
 else
   has_main_policy="$("$GH" api "repos/$REPO/environments/release/deployment-branch-policies" \
-    --jq '.branch_policies[]? | select(.name == "main" and .type == "branch") | .id' 2>/dev/null | head -n 1 || true)"
+    --jq '.branch_policies[]? | select(.name == "main" and .type == "branch") | .id' | head -n 1)"
   if [ -z "$has_main_policy" ]; then
-    api_soft "release environment main policy" POST "repos/$REPO/environments/release/deployment-branch-policies" \
-      '{"name":"main","type":"branch"}' || true
+    api POST "repos/$REPO/environments/release/deployment-branch-policies" \
+      '{"name":"main","type":"branch"}'
   fi
 fi
 
@@ -250,5 +269,6 @@ cat <<EOF
 EOF
 
 if [ "$WARNINGS" -gt 0 ]; then
-  printf '\nCompleted with %d warning(s).\n' "$WARNINGS"
+  printf '\nFailed: %d security/configuration step(s) did not apply.\n' "$WARNINGS" >&2
+  exit 1
 fi

@@ -12,7 +12,7 @@ DNS_PORT="${DNS_PORT:-1053}"
 REDIS_NAME=unbound-redis-redis
 UNBOUND_NAME=unbound-redis-unbound
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/unbound-redis"
-ADMIN_PASS_FILE="$STATE_DIR/redis/admin-password"
+ADMIN_PASS_FILE="$STATE_DIR/admin-password"
 NAME=example.com
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -35,9 +35,9 @@ command -v container >/dev/null || die "the 'container' CLI is not installed (ht
 command -v dig >/dev/null || die "dig is required"
 [ -r "$ADMIN_PASS_FILE" ] || die "missing $ADMIN_PASS_FILE (start the stack with ./up.sh first)"
 ADMIN_PASS="$(cat "$ADMIN_PASS_FILE")"
-if grep -q PONG <<<"$(container exec "$REDIS_NAME" redis-cli ping 2>/dev/null || true)"; then
-  die "$REDIS_NAME answered unauthenticated PING (ACL not enforced)"
-fi
+unauth_out="$(container exec "$REDIS_NAME" redis-cli ping 2>&1 || true)"
+grep -qi 'NOAUTH' <<<"$unauth_out" \
+  || die "$REDIS_NAME did not reject unauthenticated PING with NOAUTH (got: $unauth_out)"
 [ "$(container exec -e "REDISCLI_AUTH=$ADMIN_PASS" "$REDIS_NAME" redis-cli --user admin ping 2>/dev/null | tr -d '\r')" = PONG ] \
   || die "$REDIS_NAME is not running (start the stack with ./up.sh first)"
 container exec "$UNBOUND_NAME" /usr/sbin/unbound-control -c /etc/unbound/unbound.conf status >/dev/null 2>&1 \

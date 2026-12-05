@@ -1,19 +1,22 @@
 # Build linux/amd64 and linux/arm64 on native runners, smoke-test each pushed digest on
 # its own architecture, merge them into one multi-arch image, attach SBOM + SLSA provenance,
 # add a GitHub build provenance attestation, sign with cosign (keyless), and push to GHCR.
-# Runs on main only: after a non-docs push, weekly (to pick up patched static libraries),
-# and on demand.
+# Runs on main only: after a push to image build inputs, weekly (to pick up patched
+# static libraries), and on demand.
 name: release
 
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "**.md"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/PULL_REQUEST_TEMPLATE.md"
+    paths:
+      - "Dockerfile"
+      - "unbound.conf"
+      - "keys/releases-g2.asc"
       - "LICENSE"
       - "NOTICE"
+      - "licenses/**"
+      - ".dockerignore"
+      - ".github/workflows/release.yml"
   schedule:
     - cron: "23 6 * * 1"
   workflow_dispatch:
@@ -86,15 +89,28 @@ jobs:
           if ! grep -q -- '--enable-cachedb' <<< "$version"; then die "unbound was not configured with --enable-cachedb"; fi
           if ! grep -q '^Linked modules:.*cachedb' <<< "$version"; then die "the cachedb module is not linked"; fi
 
-          docker run --rm --platform "$PLATFORM" --entrypoint /usr/sbin/unbound-checkconf "$IMG" /etc/unbound/unbound.conf
+          if docker run --rm --platform "$PLATFORM" --entrypoint /usr/sbin/unbound-checkconf "$IMG" /etc/unbound/unbound.conf >/dev/null 2>&1; then
+            die "unbound-checkconf succeeded without /etc/unbound/secret/cachedb.conf"
+          fi
+          docker run --rm --platform "$PLATFORM" \
+            -v "$PWD/docker-compose/cachedb-secret.conf:/etc/unbound/secret/cachedb.conf:ro" \
+            --entrypoint /usr/sbin/unbound-checkconf "$IMG" /etc/unbound/unbound.conf
 
           user="$(docker image inspect "$IMG" -f '{{.Config.User}}')"
           if [ "$user" != "65532:65532" ]; then die "image user is '$user', expected 65532:65532"; fi
 
           bin="$RUNNER_TEMP/bin"; mkdir -p "$bin"
+          licenses_dir="$RUNNER_TEMP/licenses"
           cid="$(docker create --platform "$PLATFORM" "$IMG")"
           for b in unbound unbound-control unbound-checkconf; do docker cp "$cid:/usr/sbin/$b" "$bin/$b"; done
+          docker cp "$cid:/usr/share/licenses" "$licenses_dir"
           docker rm "$cid" > /dev/null
+          for lf in \
+            unbound-redis/LICENSE unbound-redis/NOTICE unbound/LICENSE \
+            musl/COPYRIGHT openssl/LICENSE.txt libevent/LICENSE \
+            hiredis/COPYING expat/COPYING ca-certificates/MPL-2.0.txt; do
+            [ -s "$licenses_dir/$lf" ] || die "missing or empty license file in image: /usr/share/licenses/$lf"
+          done
           for b in "$bin"/*; do
             info="$(file "$b")"; echo "$info"
             case "$info" in *"static-pie linked"*) ;; *) die "$b is not static-pie linked" ;; esac
@@ -167,38 +183,51 @@ jobs:
         id: tags
         run: |
           set -euo pipefail
-          exists() { docker buildx imagetools inspect "$1" > /dev/null 2>&1; }
+          # Tri-state tag check: 0=exists, 1=confirmed absent, 2=registry/network error (fail closed).
+          tag_status() {
+            local ref="$1" out rc=0
+            out="$(docker buildx imagetools inspect "$ref" 2>&1)" || rc=$?
+            if [ "$rc" -eq 0 ]; then return 0; fi
+            if grep -Eqi '(not found|manifest unknown|name unknown|404)' <<< "$out"; then return 1; fi
+            echo "::error::registry error inspecting $ref (exit $rc): $out" >&2
+            return 2
+          }
           version="$(sed -n 's/^ARG UNBOUND_VERSION=//p' Dockerfile | head -1)"
           # Immutable: <unbound>-r<YYYYMMDD>.<run number>.<run attempt>, e.g. 1.26.2-r20261204.17.1
           immutable="${IMAGE}:${version}-r$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
-          if exists "$immutable"; then echo "::error::$immutable already exists; refusing to overwrite it"; exit 1; fi
+          rc=0; tag_status "$immutable" || rc=$?
+          if [ "$rc" -eq 0 ]; then echo "::error::$immutable already exists; refusing to overwrite it"; exit 1; fi
+          if [ "$rc" -ne 1 ]; then exit 1; fi
           # sha-<commit> names the first image built from that commit. Weekly and manual
           # rebuilds of the same commit get only the immutable and floating tags.
           sha_tag="${IMAGE}:sha-${GITHUB_SHA::12}"
-          if exists "$sha_tag"; then echo "$sha_tag already exists; leaving it as is"; sha_tag=""; fi
+          rc=0; tag_status "$sha_tag" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "$sha_tag already exists; leaving it as is"
+            sha_tag=""
+          elif [ "$rc" -ne 1 ]; then
+            exit 1
+          fi
           {
             echo "immutable=${immutable}"
-            echo "list<<EOF"
-            echo "${immutable}"
+            echo "floating<<EOF"
             echo "${IMAGE}:${version}"
             echo "${IMAGE}:${version%.*}"
             echo "${IMAGE}:latest"
             if [ -n "$sha_tag" ]; then echo "$sha_tag"; fi
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
-      - name: merge and push the multi-arch image
+      - name: merge and push immutable multi-arch image
         id: merge
         working-directory: digests
         env:
-          TAGS: ${{ steps.tags.outputs.list }}
           IMMUTABLE: ${{ steps.tags.outputs.immutable }}
         run: |
-          args=()
-          while IFS= read -r t; do [ -n "$t" ] && args+=(-t "$t"); done <<< "$TAGS"
+          set -euo pipefail
           sources=()
           for d in *; do sources+=("${IMAGE}@sha256:${d}"); done
           if [ "${#sources[@]}" -ne 2 ]; then echo "::error::expected 2 platform digests, got ${#sources[@]}"; exit 1; fi
-          docker buildx imagetools create "${args[@]}" "${sources[@]}"
+          docker buildx imagetools create -t "$IMMUTABLE" "${sources[@]}"
           digest="$(docker buildx imagetools inspect "$IMMUTABLE" --format '{{json .Manifest}}' | jq -r .digest)"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
       - name: build provenance attestation
@@ -212,14 +241,32 @@ jobs:
       - name: sign
         env:
           DIGEST: ${{ steps.merge.outputs.digest }}
-          TAGS: ${{ steps.tags.outputs.list }}
         run: |
           # --recursive also signs each platform manifest in the index.
           cosign sign --yes --recursive "${IMAGE}@${DIGEST}"
+      - name: publish floating tags
+        env:
+          DIGEST: ${{ steps.merge.outputs.digest }}
+          IMMUTABLE: ${{ steps.tags.outputs.immutable }}
+          FLOATING: ${{ steps.tags.outputs.floating }}
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r t; do [ -n "$t" ] && args+=(-t "$t"); done <<< "$FLOATING"
+          docker buildx imagetools create "${args[@]}" "${IMAGE}@${DIGEST}"
+          while IFS= read -r t; do
+            [ -n "$t" ] || continue
+            got="$(docker buildx imagetools inspect "$t" --format '{{json .Manifest}}' | jq -r .digest)"
+            if [ "$got" != "$DIGEST" ]; then
+              echo "::error::$t resolved to $got, expected $DIGEST" >&2
+              exit 1
+            fi
+          done <<< "$FLOATING"
           {
             echo "### Published"
             echo '```'
             echo "${IMAGE}@${DIGEST}"
-            echo "$TAGS"
+            echo "${IMMUTABLE}"
+            echo "$FLOATING"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

@@ -1,8 +1,10 @@
 # Highly available DNS for Cloudflare Zero Trust: Unbound + Redis, single host.
 #
-#   1. Edit unbound.conf: replace "your-location-id" with your Gateway DNS location's DoT subdomain.
-#   2. docker compose up -d
-#   3. dig @127.0.0.1 example.com   (set DNS_BIND in .env to serve other hosts)
+#   1. Replace every "change-me-*" placeholder in users.acl and cachedb-secret.conf
+#      with random values (e.g. openssl rand -hex 16), keeping passwords matching.
+#   2. Edit unbound.conf: replace "your-location-id" with your Gateway DNS location's DoT subdomain.
+#   3. docker compose up -d
+#   4. dig @127.0.0.1 example.com   (set DNS_BIND in .env to serve other hosts)
 #
 # Redis is a memory-only cache here: no volume, no AOF, no RDB snapshots.
 # Everything it holds can be fetched again from Gateway.

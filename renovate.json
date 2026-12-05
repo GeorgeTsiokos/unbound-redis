@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Renovate watches what Dependabot cannot parse: the Unbound release (NLnetLabs/unbound release-X.Y.Z tags) and the Redis image in macOS/up.sh. Dependabot handles everything else.",
+  "description": "Renovate watches what Dependabot cannot parse: the Unbound release (NLnetLabs/unbound release-X.Y.Z tags), macOS Redis, busybox/alpine in examples & tests, and CI tool images. Dependabot handles everything else.",
   "extends": [":semanticCommitsDisabled"],
   "enabledManagers": ["custom.regex"],
   "dependencyDashboard": { "enabled": false },
@@ -30,6 +30,30 @@
       "matchStrings": ["REDIS_IMAGE=(?<depName>redis):(?<currentValue>[0-9][^\\s\"'@}]*)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
       "datasourceTemplate": "docker",
       "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "BusyBox image in the example cache-warmer CronJob",
+      "managerFilePatterns": ["/^kubernetes/examples/cache-warmer\\.yaml$/"],
+      "matchStrings": ["image:\\s+(?<depName>busybox):(?<currentValue>[0-9][^\\s@]+)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Alpine client container image in integration tests",
+      "managerFilePatterns": ["/^tests/(?:compose|k8s)-test\\.sh$/"],
+      "matchStrings": ["(?<depName>alpine):(?<currentValue>[0-9]+\\.[0-9]+)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "CI and release container tool images (hadolint, kubeconform, actionlint, renovate, grype)",
+      "managerFilePatterns": ["/^\\.github/workflows/(?:ci|release)\\.yml$/"],
+      "matchStrings": ["(?<depName>hadolint/hadolint|ghcr\\.io/yannh/kubeconform|rhysd/actionlint|ghcr\\.io/renovatebot/renovate|anchore/grype):(?<currentValue>v?[0-9][^\\s\"'@]+)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
     }
   ],
   "packageRules": [
@@ -53,6 +77,28 @@
       "groupName": "Redis (macOS)",
       "pinDigests": true,
       "labels": ["dependencies", "redis"]
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "matchDatasources": ["docker"],
+      "matchDepNames": ["busybox", "alpine"],
+      "groupName": "Test and example images",
+      "pinDigests": true,
+      "labels": ["dependencies"]
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "matchDatasources": ["docker"],
+      "matchDepNames": [
+        "hadolint/hadolint",
+        "ghcr.io/yannh/kubeconform",
+        "rhysd/actionlint",
+        "ghcr.io/renovatebot/renovate",
+        "anchore/grype"
+      ],
+      "groupName": "CI tool images",
+      "pinDigests": true,
+      "labels": ["dependencies", "ci"]
     }
   ]
 }
