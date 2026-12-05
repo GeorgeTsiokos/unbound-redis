@@ -67,7 +67,7 @@ docker compose exec unbound /usr/sbin/unbound-control -c /etc/unbound/unbound.co
 
 ## Examples
 
-- **[`examples/synology/`](examples/synology/):** Synology DSM / Container Manager deployment for long-term testing (adds bounded JSON log rotation, explicit `tmpfs` size caps, `DNS_PORT` override, and NAS file permissions).
+- **[`examples/synology/`](examples/synology/):** Synology DSM / Container Manager deployment (adds bounded JSON log rotation, explicit `tmpfs` size caps, `DNS_PORT` override, and NAS file permissions).
 
 ## Tests
 

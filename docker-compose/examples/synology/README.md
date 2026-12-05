@@ -1,6 +1,6 @@
 # Synology DSM / Container Manager Example
 
-Example Docker Compose setup for long-term testing of `unbound-redis` on a Synology NAS (DSM 7.2+ with Container Manager). It extends the base [Docker Compose deployment](../../README.md) with bounded JSON log rotation, explicit `tmpfs` size caps, and configurable `DNS_BIND` / `DNS_PORT` variables.
+Example Docker Compose setup for running `unbound-redis` on a Synology NAS (DSM 7.2+ with Container Manager). It extends the base [Docker Compose deployment](../../README.md) with bounded JSON log rotation, explicit `tmpfs` size caps, and configurable `DNS_BIND` / `DNS_PORT` variables.
 
 ## Folder layout
 
@@ -79,7 +79,7 @@ Copy [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) (renamed 
      dig @192.168.1.50 example.com
      ```
 
-## Long-term monitoring
+## Monitoring
 
 Inspect Unbound cache hits, Redis hits (`num.query.cachedb`), expired/stale serves (`total.num.expired`), and prefetches:
 

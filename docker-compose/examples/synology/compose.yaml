@@ -1,4 +1,4 @@
-# Synology DSM / Container Manager deployment example for long-term testing.
+# Synology DSM / Container Manager deployment example.
 #
 #   1. Copy unbound.conf, users.acl, and cachedb-secret.conf from docker-compose/
 #      next to this file, and copy .env.example to .env.
