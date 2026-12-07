@@ -1,0 +1,51 @@
+# Highly available DNS on Kubernetes: Unbound + replicated in-memory Redis cache.
+#   1. Generate random credentials in secrets/* via ../scripts/init-secrets.sh kubernetes
+#      (or replace every "change-me-*" placeholder manually; Redis refuses to start otherwise).
+#   2. Edit unbound.conf: configure your upstream forward-addr (for Cloudflare Gateway, replace "your-location-id").
+#   3. kubectl apply -k kubernetes/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: dns
+resources:
+  - namespace.yaml
+  - redis-services.yaml
+  - redis-primary.yaml
+  - redis-replica.yaml
+  - redis-pdb.yaml
+  - unbound-deployment.yaml
+  - unbound-service.yaml
+  - unbound-pdb.yaml
+  - network-policy.yaml
+configMapGenerator:
+  - name: unbound
+    files:
+      - unbound.conf
+    options:
+      labels:
+        app.kubernetes.io/name: unbound
+        app.kubernetes.io/part-of: unbound-redis
+  - name: redis
+    files:
+      - redis.conf
+      - seed-primary.sh
+    options:
+      labels:
+        app.kubernetes.io/name: redis
+        app.kubernetes.io/part-of: unbound-redis
+secretGenerator:
+  - name: redis-auth
+    files:
+      - secrets/users.acl
+      - secrets/replication.conf
+      - secrets/admin-password
+    options:
+      labels:
+        app.kubernetes.io/name: redis
+        app.kubernetes.io/part-of: unbound-redis
+  - name: unbound-auth
+    files:
+      - secrets/cachedb.conf
+    options:
+      labels:
+        app.kubernetes.io/name: unbound
+        app.kubernetes.io/part-of: unbound-redis

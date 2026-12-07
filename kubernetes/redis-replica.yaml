@@ -1,0 +1,122 @@
+# Two read-only Redis replicas, no PersistentVolumes.
+# Initial readiness requires a completed sync from the primary so an unsynced empty replica
+# cannot enter redis-replica. Once synced (/data/.synced), the replica stays Ready and serves
+# stale reads while the primary is away instead of being pulled from redis-replica.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-replica
+  labels:
+    app.kubernetes.io/name: redis
+    app.kubernetes.io/component: replica
+    app.kubernetes.io/part-of: unbound-redis
+spec:
+  serviceName: redis-headless
+  # Must match REPLICA_COUNT in redis-primary.yaml.
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+      app.kubernetes.io/component: replica
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: redis
+        app.kubernetes.io/component: replica
+        app.kubernetes.io/part-of: unbound-redis
+    spec:
+      automountServiceAccountToken: false
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: redis
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: redis:8.12-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
+          # A short name: it resolves through the pod's DNS search path in any
+          # namespace and cluster domain. Clear /data/.synced on start so readiness
+          # waits for the initial sync from the primary before serving reads.
+          command:
+            - /bin/sh
+            - -c
+            - |
+              if grep -q 'change-me-' /etc/redis-secret/users.acl /etc/redis-secret/replication.conf /etc/redis-secret/admin-password; then
+                echo "ERROR: placeholder change-me-* credentials detected in /etc/redis-secret; replace secrets before deploying (see scripts/init-secrets.sh)" >&2
+                exit 1
+              fi
+              rm -f /data/.synced && exec redis-server /etc/redis/redis.conf --replicaof redis-primary-0.redis-headless 6379
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  REDISCLI_AUTH="$(cat /etc/redis-secret/admin-password)"
+                  export REDISCLI_AUTH
+                  info="$(redis-cli --user admin info replication | tr -d '\r')"
+                  if printf '%s\n' "$info" | grep -qx 'master_link_status:up' && printf '%s\n' "$info" | grep -qx 'master_sync_in_progress:0'; then
+                    : > /data/.synced
+                    exit 0
+                  fi
+                  if [ -f /data/.synced ]; then
+                    if printf '%s\n' "$info" | grep -qx 'role:master'; then
+                      exit 0
+                    fi
+                    if printf '%s\n' "$info" | grep -qx 'role:slave' && printf '%s\n' "$info" | grep -qx 'master_sync_in_progress:0'; then
+                      exit 0
+                    fi
+                  fi
+                  exit 1
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: redis
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          # Sized like the primary: see redis-primary.yaml.
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/redis
+            - name: secret
+              mountPath: /etc/redis-secret
+              readOnly: true
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: config
+          configMap:
+            name: redis
+        - name: secret
+          secret:
+            secretName: redis-auth
+            defaultMode: 0440
+        - name: data
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi

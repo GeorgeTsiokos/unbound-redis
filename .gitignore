@@ -1,0 +1,14 @@
+# Local environment overrides (e.g. DNS_BIND / DNS_PORT)
+.env
+.env.*
+!.env.example
+
+# Local scratch and build artifacts
+*.local
+*.tmp
+*.new
+image.tar
+
+# OS metadata
+.DS_Store
+Thumbs.db

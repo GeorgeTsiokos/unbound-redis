@@ -1,0 +1,71 @@
+# Every human commit in a pull request must carry a Signed-off-by trailer (DCO).
+# Only Renovate bot PRs with its exact bot author email are exempt.
+name: dco
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "Base git ref to compare against (defaults to origin/main, or HEAD~1 on main)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: check sign-off
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ inputs.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            HEAD="$(git rev-parse HEAD)"
+            if [ -n "$BASE_REF" ]; then
+              BASE="$(git rev-parse "$BASE_REF")"
+            elif git rev-parse --verify origin/main >/dev/null 2>&1 && [ "$(git merge-base origin/main HEAD)" != "$HEAD" ]; then
+              BASE="$(git merge-base origin/main HEAD)"
+            else
+              BASE="$(git rev-parse HEAD~1)"
+            fi
+          fi
+          git cat-file -e "${BASE}^{commit}" || { echo "::error::base commit $BASE is not present in git history"; exit 1; }
+          git cat-file -e "${HEAD}^{commit}" || { echo "::error::head commit $HEAD is not present in git history"; exit 1; }
+          total="$(git rev-list --count "$BASE..$HEAD")"
+          if [ "$total" -eq 0 ]; then
+            echo "::error::no commits found in $BASE..$HEAD"
+            exit 1
+          fi
+          commits="$(git log --no-merges --format='%H%x09%an%x09%ae' "$BASE..$HEAD")"
+          missing=0
+          checked=0
+          while IFS=$'\t' read -r sha author email; do
+            [ -z "$sha" ] && continue
+            checked=$((checked + 1))
+            if [ "$PR_AUTHOR" = "renovate[bot]" ] && [ "$email" = "29139614+renovate[bot]@users.noreply.github.com" ]; then
+              continue
+            fi
+            signoffs="$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$sha")"
+            if ! grep -qiF -- "<$email>" <<< "$signoffs"; then
+              echo "::error::commit $sha by $author <$email> is missing 'Signed-off-by: $author <$email>'"
+              missing=1
+            fi
+          done <<< "$commits"
+          echo "Checked $checked non-merge commit(s) (of $total total) in $BASE..$HEAD"
+          if [ "$missing" = 1 ]; then
+            echo "Sign off with: git commit --amend -s (or git rebase --signoff $BASE)"
+            exit 1
+          fi

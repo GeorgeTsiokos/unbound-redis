@@ -1,0 +1,15 @@
+# Normalize line endings: everything text is stored and checked out with LF, so shell
+# scripts, configs and the Dockerfile work the same on Windows, macOS and Linux.
+* text=auto eol=lf
+
+# The armored PGP key is text; keep it LF so the bytes match upstream.
+*.asc text eol=lf
+
+# Track future binary assets (screenshots, diagrams, archives) with Git LFS.
+*.png filter=lfs diff=lfs merge=lfs -text
+*.jpg filter=lfs diff=lfs merge=lfs -text
+*.jpeg filter=lfs diff=lfs merge=lfs -text
+*.gif filter=lfs diff=lfs merge=lfs -text
+*.ico filter=lfs diff=lfs merge=lfs -text
+*.gz filter=lfs diff=lfs merge=lfs -text
+*.tgz filter=lfs diff=lfs merge=lfs -text

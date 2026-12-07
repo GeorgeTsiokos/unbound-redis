@@ -1,0 +1,134 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Renovate manages all dependencies: Unbound releases, published image digests, and security advisories run immediately; all other routine updates run monthly.",
+  "extends": [
+    ":semanticCommitsDisabled",
+    "schedule:monthly"
+  ],
+  "timezone": "UTC",
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": ["security", "dependencies"]
+  },
+  "enabledManagers": [
+    "github-actions",
+    "dockerfile",
+    "docker-compose",
+    "kubernetes",
+    "custom.regex"
+  ],
+  "dependencyDashboard": { "enabled": false },
+  "docker-compose": {
+    "managerFilePatterns": ["/^docker-compose\\/.*compose\\.yaml$/"]
+  },
+  "kubernetes": {
+    "managerFilePatterns": ["/^kubernetes\\/.*\\.yaml$/"]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Unbound source release built by the Dockerfile (both ARG lines)",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": ["ARG UNBOUND_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "NLnetLabs/unbound",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^release-(?<version>\\d+\\.\\d+\\.\\d+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "The published image tag/digest referenced by macOS/up.sh",
+      "managerFilePatterns": ["/^macOS/up\\.sh$/"],
+      "matchStrings": ["ghcr\\.io/georgetsiokos/unbound-redis:(?<currentValue>\\d+\\.\\d+\\.\\d+)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
+      "depNameTemplate": "ghcr.io/georgetsiokos/unbound-redis",
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "The official Redis image macOS/up.sh runs",
+      "managerFilePatterns": ["/^macOS/up\\.sh$/"],
+      "matchStrings": ["REDIS_IMAGE=(?<depName>redis):(?<currentValue>[0-9][^\\s\"'@}]*)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Alpine client container image in integration tests",
+      "managerFilePatterns": ["/^tests/(?:compose|k8s)-test\\.sh$/"],
+      "matchStrings": ["(?<depName>alpine):(?<currentValue>[0-9]+\\.[0-9]+)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "CI and release container tool images (hadolint, kubeconform, actionlint, renovate, grype)",
+      "managerFilePatterns": ["/^\\.github/workflows/(?:ci|release)\\.yml$/"],
+      "matchStrings": ["(?<depName>hadolint/hadolint|ghcr\\.io/yannh/kubeconform|rhysd/actionlint|ghcr\\.io/renovatebot/renovate|anchore/grype):(?<currentValue>v?[0-9][^\\s\"'@]+)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchDatasources": ["docker"],
+      "pinDigests": true
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "pinDigests": true,
+      "groupName": "GitHub Actions",
+      "labels": ["dependencies", "ci"]
+    },
+    {
+      "matchDepNames": ["NLnetLabs/unbound"],
+      "groupName": "Unbound",
+      "schedule": ["at any time"],
+      "separateMajorMinor": false,
+      "labels": ["dependencies", "unbound"]
+    },
+    {
+      "matchDepNames": ["ghcr.io/georgetsiokos/unbound-redis"],
+      "groupName": "Unbound image",
+      "schedule": ["at any time"],
+      "separateMajorMinor": false,
+      "labels": ["dependencies", "unbound"]
+    },
+    {
+      "matchDatasources": ["docker"],
+      "matchDepNames": ["redis"],
+      "groupName": "Redis",
+      "separateMajorMinor": false,
+      "labels": ["dependencies", "redis"]
+    },
+    {
+      "matchManagers": ["dockerfile"],
+      "groupName": "Alpine builder",
+      "labels": ["dependencies", "docker"]
+    },
+    {
+      "matchManagers": ["kubernetes"],
+      "matchDepNames": ["busybox"],
+      "groupName": "Test and example images",
+      "labels": ["dependencies"]
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["alpine"],
+      "groupName": "Test and example images",
+      "labels": ["dependencies"]
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": [
+        "hadolint/hadolint",
+        "ghcr.io/yannh/kubeconform",
+        "rhysd/actionlint",
+        "ghcr.io/renovatebot/renovate",
+        "anchore/grype"
+      ],
+      "groupName": "CI tool images",
+      "labels": ["dependencies", "ci"]
+    }
+  ]
+}
