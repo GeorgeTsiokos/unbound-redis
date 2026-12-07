@@ -50,7 +50,7 @@ done
 # Edit unbound.conf with awk and a temp file (portable: no GNU-only sed -i, no \n in sed).
 echo "upstream: 1.1.1.1 / 1.0.0.1 over DoT"
 awk '
-  $0 == "    prefetch: yes" { print; print "    cache-max-ttl: 20"; next }
+  /^    cache-max-ttl:/ { print "    cache-max-ttl: 20"; next }
   /^    forward-addr:/ {
     if (!seen) {
       print "    forward-addr: 1.1.1.1@853#cloudflare-dns.com"
@@ -75,7 +75,7 @@ YML
 cleanup() { docker compose down -v >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; docker compose logs unbound 2>&1 | tail -20 >&2 || true; exit 1; }
-q() { docker compose exec -T client dig @unbound -p 5353 "$1" A +tries=1 +time=3 +noall +answer +comments; }
+q() { docker compose exec -T client dig @unbound -p 5353 "$1" A +tries=1 +time=5 +noall +answer +comments; }
 has_a_record() {
   grep -q 'status: NOERROR' <<<"$1" \
     && awk '$4 == "A" && $5 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { found=1 } END { exit !found }' <<<"$1"

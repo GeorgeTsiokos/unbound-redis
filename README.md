@@ -4,7 +4,7 @@
 [![release](https://github.com/GeorgeTsiokos/unbound-redis/actions/workflows/release.yml/badge.svg)](https://github.com/GeorgeTsiokos/unbound-redis/actions/workflows/release.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/GeorgeTsiokos/unbound-redis/badge)](https://scorecard.dev/viewer/?uri=github.com/GeorgeTsiokos/unbound-redis)
 
-Standard caching DNS resolvers lose their cache when a pod or container restarts—and once record TTLs expire during an upstream DNS outage, lookups fail until upstream recovers. `unbound-redis` eliminates that blast radius by pairing [Unbound](https://nlnetlabs.nl/projects/unbound/about/) with a shared in-memory [Redis](https://redis.io/) cache (`cachedb`), proactive background refreshing (`prefetch`), and immediate stale-record serving (`serve-expired`, RFC 8767) so resolvers answer immediately even when upstream DNS is unreachable or resolvers roll.
+Standard caching DNS resolvers lose their cache when a pod or container restarts—and once record TTLs expire during an upstream DNS outage, lookups fail until upstream recovers. `unbound-redis` eliminates that blast radius by pairing [Unbound](https://nlnetlabs.nl/projects/unbound/about/) with a shared in-memory [Redis](https://redis.io/) cache (`cachedb`), proactive background refreshing (`prefetch`), and stale-record serving (`serve-expired`, RFC 8767) so resolvers keep answering even when upstream DNS is unreachable or resolvers roll.
 
 Upstream cache misses forward over encrypted DNS-over-TLS (DoT, port `853`) to any DoT-capable resolver—public resolvers (such as `1.1.1.1`), Zero Trust DNS gateways (such as Cloudflare Zero Trust Gateway), or TLS-enabled corporate DNS—or to trusted internal DNS over a private network. Redis runs strictly in memory (no volumes or snapshots), since every record can be refetched from upstream. See [Why & Architecture](ARCHITECTURE.md) for the real-world incident motivation (upstream DNS SPOFs, vendor apps, AKS Private Endpoints) and [Unbound with a Redis DNS cache](https://george.tsiokos.com/posts/2026/12/unbound-redis-dns-cache/) for the blog writeup.
 
@@ -111,7 +111,7 @@ Unbound runs without a local DNSSEC validator (`module-config: "cachedb iterator
 When forwarding to Cloudflare Zero Trust Gateway:
 
 - **Log and policy granularity:** Gateway sees only cache misses originating from the resolver's address, so Gateway DNS logs and per-client/device policies lose individual client visibility.
-- **Policy propagation delay:** Domains newly blocked in Zero Trust continue resolving from cache until their cached TTL expires. Because `serve-expired-client-timeout` is `0`, the first query after expiry also receives a stale cached answer immediately while Unbound refreshes in the background (so policy changes take effect on the following query, or up to `serve-expired-ttl` during an upstream outage).
+- **Policy propagation delay:** Domains newly blocked in Zero Trust continue resolving from cache until their cached TTL expires. With the RFC 8767 default `serve-expired-client-timeout: 1800`, Unbound waits up to 1.8 s for the upstream after expiry, so with a healthy upstream policy changes apply on the first query after the TTL lapses. Only when the upstream is slow or down does the client get a stale answer (up to `serve-expired-ttl`, 3 days). Setting the timeout to `0` answers from cache at once and refreshes in the background, so policy changes then take effect on the following query.
 
 ## Contributing and security
 
