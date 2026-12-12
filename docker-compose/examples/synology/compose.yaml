@@ -50,7 +50,7 @@ services:
     restart: unless-stopped
 
   unbound:
-    image: ghcr.io/georgetsiokos/unbound-redis:1.26.2
+    image: ghcr.io/georgetsiokos/unbound-redis:1.26.2@sha256:41072b6a8e3de1fe4a3505dba1d15a1bcbd25c59468ffed93a0f732405fdc2c1
     volumes:
       - ./unbound.conf:/etc/unbound/unbound.conf:ro
       - ./cachedb-secret.conf:/etc/unbound/secret/cachedb.conf:ro
