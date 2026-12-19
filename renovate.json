@@ -42,7 +42,8 @@
       "matchStrings": ["ghcr\\.io/georgetsiokos/unbound-redis:(?<currentValue>\\d+\\.\\d+\\.\\d+)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
       "depNameTemplate": "ghcr.io/georgetsiokos/unbound-redis",
       "datasourceTemplate": "docker",
-      "versioningTemplate": "docker"
+      "versioningTemplate": "docker",
+      "autoReplaceStringTemplate": "ghcr.io/georgetsiokos/unbound-redis:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}"
     },
     {
       "customType": "regex",

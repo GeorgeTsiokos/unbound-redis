@@ -325,6 +325,12 @@ echo "   ok: primary rebuilt from a replica; all three pods hold $before keys"
 
 echo "3. primary's node lost"
 fill apple.com microsoft.com mozilla.org; before=$(dbsize redis-primary-0)
+# Replication is asynchronous: wait until every replica follows the primary and holds the
+# new keys before stopping the node, so the surviving-replica check below does not race it.
+for p in redis-replica-0 redis-replica-1; do
+  wait_follows "$p"
+  wait_keys "$p" "$before"
+done
 lost=$(node_of redis-primary-0)
 docker stop "$lost" >/dev/null
 start=$SECONDS
