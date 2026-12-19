@@ -13,7 +13,7 @@ set -euo pipefail
 NETWORK=unbound-redis
 REDIS_NAME=unbound-redis-redis
 UNBOUND_NAME=unbound-redis-unbound
-REDIS_IMAGE=redis:8.12-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
+REDIS_IMAGE=redis:8.12-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
 UNBOUND_IMAGE="${UNBOUND_IMAGE:-ghcr.io/georgetsiokos/unbound-redis:1.26.2}"
 DNS_BIND="${DNS_BIND:-127.0.0.1}"
 DNS_PORT="${DNS_PORT:-1053}"
