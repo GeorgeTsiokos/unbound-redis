@@ -121,16 +121,16 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CODE_OF_CON
 
 Apache-2.0 ([LICENSE](LICENSE)).
 
-See [NOTICE](NOTICE) for third-party attributions. The component versions below are baseline examples from the initial Alpine build; each published image's BuildKit SBOM records the exact statically linked versions.
+See [NOTICE](NOTICE) for third-party attributions. Each published image's BuildKit SBOM records the exact statically linked component versions (and `org.opencontainers.image.version` records the Unbound version).
 
 | Component | License |
 |---|---|
-| Unbound 1.26.2 | BSD-3-Clause |
-| musl 1.2.6 | MIT |
-| OpenSSL 3.5.10 | Apache-2.0 |
-| libevent 2.1.13 | BSD-3-Clause |
-| hiredis 1.3.0 | BSD-3-Clause |
-| Expat 2.11.0 | MIT |
+| Unbound | BSD-3-Clause |
+| musl | MIT |
+| OpenSSL | Apache-2.0 |
+| libevent | BSD-3-Clause |
+| hiredis | BSD-3-Clause |
+| Expat | MIT |
 | Mozilla CA bundle | MPL-2.0 |
 
 OCI license label: `Apache-2.0 AND BSD-3-Clause AND MIT AND MPL-2.0`.
