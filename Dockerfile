@@ -16,7 +16,8 @@ SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
 # renovate: datasource=github-tags depName=NLnetLabs/unbound extractVersion=^release-(?<version>.+)$
 ARG UNBOUND_VERSION=1.26.3
 
-RUN apk add --no-cache \
+RUN apk upgrade --no-cache && \
+    apk add --no-cache \
       build-base curl gnupg ca-certificates \
       openssl-dev openssl-libs-static \
       libevent-dev libevent-static \
