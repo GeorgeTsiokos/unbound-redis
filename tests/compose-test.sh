@@ -45,12 +45,14 @@ for f in users.acl cachedb-secret.conf; do
     }' "$f" > "$f.new" && mv "$f.new" "$f"
 done
 
-# Test config: a 20-second TTL ceiling so records expire quickly, and Cloudflare
-# 1.1.1.1 / 1.0.0.1 over DoT (exercising TLS with certificate verification).
+# Test config: a 15-20 second TTL window so records stay fresh across the Step 2
+# restart (even if 1.1.1.1 returns a 1-2 s remaining TTL) yet expire during Step 3's
+# 22 s wait, and Cloudflare 1.1.1.1 / 1.0.0.1 over DoT (exercising TLS with
+# certificate verification).
 # Edit unbound.conf with awk and a temp file (portable: no GNU-only sed -i, no \n in sed).
 echo "upstream: 1.1.1.1 / 1.0.0.1 over DoT"
 awk '
-  /^    cache-max-ttl:/ { print "    cache-max-ttl: 20"; next }
+  /^    cache-max-ttl:/ { print "    cache-min-ttl: 15"; print "    cache-max-ttl: 20"; next }
   /^    forward-addr:/ {
     if (!seen) {
       print "    forward-addr: 1.1.1.1@853#cloudflare-dns.com"
@@ -133,7 +135,7 @@ wait_unbound
 out="$(q "$NAME" 2>&1 || true)"
 has_a_record "$out" || fail "no answer after restart: $out"
 hits=$(stat num.query.cachedb)
-[ "${hits:-0}" -gt 0 ] || fail "answer did not come from Redis (num.query.cachedb=${hits:-})"
+[ "${hits:-0}" -gt 0 ] || fail "answer did not come from Redis (num.query.cachedb=${hits:-}, reply: $out)"
 echo "   ok: num.query.cachedb=$hits"
 # The Redis hit refilled Unbound's memory cache, so the same query must not reach Redis again.
 out="$(q "$NAME" 2>&1 || true)"
