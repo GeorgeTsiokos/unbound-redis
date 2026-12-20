@@ -14,7 +14,7 @@ ARG BUILDKIT_SBOM_SCAN_STAGE=true
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
 
 # renovate: datasource=github-tags depName=NLnetLabs/unbound extractVersion=^release-(?<version>.+)$
-ARG UNBOUND_VERSION=1.26.2
+ARG UNBOUND_VERSION=1.26.3
 
 RUN apk add --no-cache \
       build-base curl gnupg ca-certificates \
@@ -97,7 +97,7 @@ COPY licenses/ /rootfs/usr/share/licenses/
 COPY unbound.conf /rootfs/etc/unbound/unbound.conf
 
 FROM scratch
-ARG UNBOUND_VERSION=1.26.2
+ARG UNBOUND_VERSION=1.26.3
 LABEL org.opencontainers.image.title="unbound-redis" \
       org.opencontainers.image.description="Unbound with a Redis cache backend, built from NLnet Labs' signed source as static-PIE binaries on scratch" \
       org.opencontainers.image.url="https://george.tsiokos.com/unbound-redis/" \
