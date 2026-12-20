@@ -51,7 +51,8 @@
       "managerFilePatterns": ["/^macOS/up\\.sh$/"],
       "matchStrings": ["REDIS_IMAGE=(?<depName>redis):(?<currentValue>[0-9][^\\s\"'@}]*)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
       "datasourceTemplate": "docker",
-      "versioningTemplate": "docker"
+      "versioningTemplate": "docker",
+      "autoReplaceStringTemplate": "REDIS_IMAGE={{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}"
     },
     {
       "customType": "regex",
@@ -59,7 +60,8 @@
       "managerFilePatterns": ["/^tests/(?:compose|k8s)-test\\.sh$/"],
       "matchStrings": ["(?<depName>alpine):(?<currentValue>[0-9]+\\.[0-9]+)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
       "datasourceTemplate": "docker",
-      "versioningTemplate": "docker"
+      "versioningTemplate": "docker",
+      "autoReplaceStringTemplate": "{{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}"
     },
     {
       "customType": "regex",
@@ -67,7 +69,8 @@
       "managerFilePatterns": ["/^\\.github/workflows/(?:ci|release)\\.yml$/"],
       "matchStrings": ["(?<depName>hadolint/hadolint|ghcr\\.io/yannh/kubeconform|rhysd/actionlint|ghcr\\.io/renovatebot/renovate|anchore/grype):(?<currentValue>v?[0-9][^\\s\"'@]+)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
       "datasourceTemplate": "docker",
-      "versioningTemplate": "docker"
+      "versioningTemplate": "docker",
+      "autoReplaceStringTemplate": "{{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}"
     }
   ],
   "packageRules": [

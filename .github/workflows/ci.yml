@@ -101,6 +101,16 @@ jobs:
             echo "::error::Renovate did not extract unbound-redis from all expected files. Got: [$unbound_files], expected: [$expected_unbound]"
             exit 1
           fi
+          unpinnable_docker="$(jq -r '[.repositories[].packageFiles[]?[]? | . as $pf | .deps[]? | select((.datasource // "") == "docker" and .digestPinningUnsupported == true) | "\($pf.packageFile // .packageFile): \(.depName // .packageName)"] | unique | sort | .[]' "$report")"
+          if [ -n "$unpinnable_docker" ]; then
+            echo "::error::Renovate marked docker dependencies as digestPinningUnsupported: [$unpinnable_docker]"
+            exit 1
+          fi
+          missing_template="$(jq -r '[.customManagers[]? | select((.datasourceTemplate // "") == "docker" and ((.autoReplaceStringTemplate // "") | contains("newDigest") | not)) | (.description // (.managerFilePatterns | join(", ")))] | .[]' renovate.json)"
+          if [ -n "$missing_template" ]; then
+            echo "::error file=renovate.json::Docker customManagers missing autoReplaceStringTemplate with newDigest: [$missing_template]"
+            exit 1
+          fi
       - name: compose config
         run: |
           docker compose -f docker-compose/compose.yaml config --quiet
