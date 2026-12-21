@@ -62,6 +62,8 @@ Required status checks:
 | `kubernetes` | Runs `tests/k8s-test.sh`. |
 | `dco` | Verifies every non-bot commit carries `Signed-off-by:` (exempting only `renovate[bot]` PRs with its exact bot email). |
 
+Pull requests that modify only Markdown (`*.md`) files skip `build`, `compose`, and `kubernetes` via the `changes` job gate (reported as `skipped`, which satisfies required status checks), while `lint` and `dco` still run.
+
 ## Dependencies
 
 - **[Renovate](renovate.json)** manages all dependencies: Unbound releases (`ARG UNBOUND_VERSION`), published `ghcr.io/georgetsiokos/unbound-redis` tags/digests, and security advisories (GitHub vulnerability alerts + OSV) run immediately, while all other routine updates (GitHub Actions, the Alpine builder digest in [`Dockerfile`](Dockerfile), Redis across all deployments, BusyBox/Alpine test & example images, and CI tool images) run monthly.

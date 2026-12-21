@@ -1,6 +1,7 @@
 # Lint, build, and prove the Linux deployments (Compose and Kubernetes) work end to end.
 # Runs on pull requests, and as the first stage of release.yml (which runs on main).
 # The job names lint, build, compose and kubernetes (plus dco in dco.yml) are the required status checks.
+# Markdown-only pull requests skip build, compose, and kubernetes via the changes job.
 name: ci
 
 on:
@@ -27,6 +28,47 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      non_markdown: ${{ steps.filter.outputs.non_markdown }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: filter
+        name: detect non-markdown changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "non_markdown=true" >> "$GITHUB_OUTPUT"
+            echo "Event '$EVENT_NAME': running build and integration tests."
+            exit 0
+          fi
+          git cat-file -e "${BASE}^{commit}" || { echo "::error::base commit $BASE is not present in git history"; exit 1; }
+          git cat-file -e "${HEAD}^{commit}" || { echo "::error::head commit $HEAD is not present in git history"; exit 1; }
+          changed="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE...$HEAD")"
+          if [ -z "$changed" ]; then
+            echo "non_markdown=true" >> "$GITHUB_OUTPUT"
+            echo "No changed files detected in $BASE...$HEAD; defaulting to full CI."
+            exit 0
+          fi
+          echo "Changed files:"
+          printf '%s\n' "$changed" | sed 's/^/  /'
+          if grep -Eviq '(^|/)[^/]+\.md$' <<< "$changed"; then
+            echo "non_markdown=true" >> "$GITHUB_OUTPUT"
+            echo "Non-markdown changes detected: running build and integration tests."
+          else
+            echo "non_markdown=false" >> "$GITHUB_OUTPUT"
+            echo "Markdown-only PR: skipping build, compose, and kubernetes jobs."
+          fi
+
   lint:
     runs-on: ubuntu-24.04
     steps:
@@ -189,6 +231,8 @@ jobs:
           done
 
   build:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result != 'cancelled' && (needs.changes.result != 'success' || needs.changes.outputs.non_markdown != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
