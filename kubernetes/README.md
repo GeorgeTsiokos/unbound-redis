@@ -2,7 +2,7 @@
 
 Plain Kustomize manifests for three Unbound resolvers backed by a single shared Redis cache (one primary and two replicas, spread one Redis pod and one Unbound pod per node across three nodes). No Helm, Sentinel, or operators are required. For overall architecture, image provenance, and upstream options, see the [root README](../README.md).
 
-Requires Kubernetes 1.34 or newer for `trafficDistribution: PreferSameNode` (beta in 1.34, GA in 1.35), and an IPv4 or dual-stack cluster: [`unbound.conf`](unbound.conf) binds `0.0.0.0@5353` with `do-ip6: no`, so IPv6-only clusters require switching to `::0@5353`, enabling `do-ip6: yes`, and adding IPv6 CIDRs to `access-control` and [`network-policy.yaml`](network-policy.yaml).
+Requires Kubernetes 1.34 or newer for `trafficDistribution: PreferSameNode` (beta in 1.34, GA in 1.35), and an IPv4 or dual-stack cluster: [`unbound.conf`](unbound.conf) binds `0.0.0.0@5353` with `do-ip6: no`, so IPv6-only clusters require switching to `::0@5353`, enabling `do-ip6: yes`, and using IPv6 addresses/CIDRs in `access-control`, `forward-addr`, and [`network-policy.yaml`](network-policy.yaml).
 
 ```sh
 # 1. Generate random credentials in kubernetes/secrets/* and verify all files (including secret-seed).
@@ -153,7 +153,7 @@ What requires manual confirmation: Kubernetes does not delete StatefulSet pods o
    kubectl taint nodes <node> node.kubernetes.io/out-of-service=nodeshutdown:NoExecute-
    ```
 
-5. Existing pods do not rebalance automatically. To restore one Redis pod per node and re-pin Unbound reads locally, delete one of the co-located Redis pods (below shows `redis-primary-0`, which is safe because it rebuilds from a replica; if the lost node hosted a replica and both replicas are co-located, delete one of those `redis-replica-N` pods instead so it resyncs from the primary), wait for it to become `Ready`, and restart Unbound:
+5. Existing pods do not rebalance automatically. To restore one Redis and one Unbound pod per node and re-pin Unbound reads locally, delete one of the co-located Redis pods (below shows `redis-primary-0`, which is safe because it rebuilds from a replica; if the lost node hosted a replica and both replicas are co-located, delete one of those `redis-replica-N` pods instead so it resyncs from the primary), wait for it to become `Ready`, and restart Unbound (which both rebalances Unbound across nodes and re-pins its persistent Redis read connections):
 
    ```sh
    kubectl -n dns delete pod redis-primary-0
@@ -163,7 +163,7 @@ What requires manual confirmation: Kubernetes does not delete StatefulSet pods o
 
 ## Tests
 
-[`tests/k8s-test.sh`](../tests/k8s-test.sh) provisions a four-node `kind` cluster (control plane + three zoned workers via [`tests/kind.yaml`](../tests/kind.yaml)) and verifies pod placement, zero PVCs, `NetworkPolicy` and Redis ACL enforcement, `unbound` Service UDP/TCP/local resolution, `PreferSameNode` read locality, primary rebuild after pod deletion and node loss, post-failover writes and replication, and supervisor recovery of a detached replica:
+[`tests/k8s-test.sh`](../tests/k8s-test.sh) provisions a four-node `kind` cluster (control plane + three zoned workers via [`tests/kind.yaml`](../tests/kind.yaml)) and verifies pod placement, zero PVCs, `NetworkPolicy` and Redis ACL enforcement, `unbound` Service UDP/TCP/local resolution, `PreferSameNode` read locality, a restarted Unbound pod serving cached reads from Redis and promoting repeat hits to memory, primary rebuild after pod deletion and node loss, post-failover writes and replication, and supervisor recovery of a detached replica:
 
 ```sh
 IMAGE=unbound-redis:dev tests/k8s-test.sh

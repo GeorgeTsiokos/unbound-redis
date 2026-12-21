@@ -23,7 +23,7 @@ Copy [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) (renamed 
 
 ## Setup
 
-1. **Generate random credentials** (keeps `users.acl` and `cachedb-secret.conf` in sync; Redis refuses to start if `change-me-*` placeholders remain). Either run `sudo scripts/init-secrets.sh compose /volume1/docker/unbound-redis` (and optionally `--check` to verify `secret-seed` and password alignment) from a clone—which writes both files with mode `0600` and container UID ownership `999:1000` and `65532:65532` automatically when run as root—or run directly on the NAS:
+1. **Generate random credentials** (keeps `users.acl` and `cachedb-secret.conf` in sync; Redis refuses to start if `change-me-*` placeholders remain). Either run `sudo scripts/init-secrets.sh compose /volume1/docker/unbound-redis` (and optionally `sudo scripts/init-secrets.sh --check compose /volume1/docker/unbound-redis` to verify `secret-seed` and password alignment) from a clone—which writes both files with mode `0600` and container UID ownership `999:1000` and `65532:65532` automatically when run as root—or run directly on the NAS:
 
    ```sh
    cd /volume1/docker/unbound-redis
@@ -75,7 +75,7 @@ Copy [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) (renamed 
    - From another host on your LAN (pass `-p <DNS_PORT>` if you changed `DNS_PORT` from `53`):
 
      ```sh
-     dig @192.168.1.50 health.unbound.local.
+     dig @192.168.1.50 health.unbound.local.   # expects 192.0.2.97
      dig @192.168.1.50 example.com
      ```
 

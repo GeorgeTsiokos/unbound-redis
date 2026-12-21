@@ -37,17 +37,18 @@ Operational reference for AI coding agents working in `unbound-redis`.
    - `macOS/up.sh`: `ghcr.io/georgetsiokos/unbound-redis:<X.Y.Z>` (with optional `@sha256:...` digest) and `REDIS_IMAGE=redis:<tag>@sha256:<digest>`
    - `tests/*-test.sh`: `alpine:<tag>@sha256:<digest>`
    - `.github/workflows/{ci,release}.yml`: CI tool image tags/digests
+   - Every Docker `custom.regex` manager in `renovate.json` must define `autoReplaceStringTemplate` containing `newDigest` (enforced by CI alongside checking that no Docker dependency is marked `digestPinningUnsupported`)
 4. **No secrets or real IDs.** Never commit real Gateway location IDs, tokens, passwords, or internal hostnames. Always keep `your-location-id` in `forward-addr` and `change-me-*` placeholders (`change-me-unbound-password`, `change-me-repl-password`, `change-me-admin-password`, `change-me-secret-seed`) in `docker-compose/users.acl`, `docker-compose/cachedb-secret.conf`, and `kubernetes/secrets/*`.
 5. **Verbatim legal/policy files.** Do not alter `LICENSE` terms, `licenses/*` third-party license texts, or reformat `CODE_OF_CONDUCT.md`.
-6. **Scratch image constraints.** The final image has no `/bin/sh` or package manager, runs as UID/GID `65532:65532` on port `5353`, and contains only static-PIE binaries (`static-pie linked`, `Type: DYN`, no `NEEDED` or `INTERP`). Keep `ARG BUILDKIT_SBOM_SCAN_STAGE=true` in the `build` stage so the BuildKit SBOM includes compiled libraries. Health checks and exec calls must use TCP probes or invoke `/usr/sbin/unbound-control` directly.
-7. **DCO sign-off.** All human commits must include a `Signed-off-by:` trailer matching the commit author email (`git commit -s`); the `dco` CI check rejects unsigned commits.
+6. **Scratch image constraints.** The final image has no `/bin/sh` or package manager, runs as UID/GID `65532:65532` on port `5353`, and contains only static-PIE binaries (`static-pie linked`, `Type: DYN`, no `NEEDED` or `INTERP`). Keep `ARG BUILDKIT_SBOM_SCAN_STAGE=true` and `apk upgrade --no-cache` in the `build` stage so the BuildKit SBOM includes compiled libraries and weekly rebuilds pick up patched Alpine base packages. Health checks and exec calls must use TCP probes or invoke `/usr/sbin/unbound-control` directly.
+7. **DCO sign-off.** All human commits must include a `Signed-off-by:` trailer matching the commit author email (`git commit -s`); the `dco` CI check rejects commits missing a matching `Signed-off-by:` trailer.
 
 ## Verification commands
 
 Run relevant checks after edits:
 
 ```sh
-# Shell syntax and lint (bash scripts + POSIX sh seed-primary.sh)
+# Shell syntax and lint (bash scripts + POSIX sh seed-primary.sh; CI also checks embedded CronJob sh scripts in kubernetes/examples/*.yaml and Renovate config/extraction)
 bash -n tests/*.sh scripts/*.sh macOS/*.sh
 shellcheck tests/*.sh scripts/*.sh macOS/*.sh
 shellcheck -s sh kubernetes/seed-primary.sh
