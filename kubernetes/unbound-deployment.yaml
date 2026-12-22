@@ -57,7 +57,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: unbound
-          image: ghcr.io/georgetsiokos/unbound-redis:1.26.2@sha256:41072b6a8e3de1fe4a3505dba1d15a1bcbd25c59468ffed93a0f732405fdc2c1
+          image: ghcr.io/georgetsiokos/unbound-redis:1.26.3@sha256:9152568cd3b877aa42f5cbf820f908725a15274a59888c29700edef4df3f582b
           ports:
             - name: dns-udp
               containerPort: 5353
