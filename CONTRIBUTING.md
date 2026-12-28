@@ -62,7 +62,7 @@ Required status checks:
 | `kubernetes` | Runs `tests/k8s-test.sh`. |
 | `dco` | Verifies every non-bot commit carries `Signed-off-by:` (exempting only `renovate[bot]` PRs with its exact bot email). |
 
-Pull requests that modify only Markdown (`*.md`) files skip `build`, `compose`, and `kubernetes` via the `changes` job gate (reported as `skipped`, which satisfies required status checks), while `lint` and `dco` still run. [`.github/workflows/codeql.yml`](.github/workflows/codeql.yml) also runs CodeQL `actions` SAST on pull requests and pushes to `main`.
+The `changes` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) gates `build`, `compose`, `kubernetes`, and heavy container-based `lint` steps (`kubeconform`, `actionlint`, Renovate extraction) to paths that affect them (skipped jobs report `skipped`, which satisfies required status checks), while fast `lint` checks and `dco` always run; unclassified paths fail safe to the full suite. [`.github/workflows/codeql.yml`](.github/workflows/codeql.yml) runs CodeQL `actions` SAST on pull requests and pushes to `main` touching `.github/workflows/**` (plus a weekly schedule).
 
 ## Dependencies
 

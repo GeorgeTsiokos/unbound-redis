@@ -1,7 +1,8 @@
 # Lint, build, and prove the Linux deployments (Compose and Kubernetes) work end to end.
 # Runs on pull requests, and as the first stage of release.yml (which runs on main).
 # The job names lint, build, compose and kubernetes (plus dco in dco.yml) are the required status checks.
-# Markdown-only pull requests skip build, compose, and kubernetes via the changes job.
+# Pull requests skip unaffected jobs and heavy lint containers via the changes job
+# (reported as skipped, which satisfies required status checks).
 name: ci
 
 on:
@@ -31,7 +32,12 @@ jobs:
   changes:
     runs-on: ubuntu-24.04
     outputs:
-      non_markdown: ${{ steps.filter.outputs.non_markdown }}
+      run_build: ${{ steps.filter.outputs.run_build }}
+      run_compose: ${{ steps.filter.outputs.run_compose }}
+      run_kubernetes: ${{ steps.filter.outputs.run_kubernetes }}
+      run_kubeconform: ${{ steps.filter.outputs.run_kubeconform }}
+      run_actionlint: ${{ steps.filter.outputs.run_actionlint }}
+      run_renovate: ${{ steps.filter.outputs.run_renovate }}
     steps:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,37 +45,116 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: filter
-        name: detect non-markdown changes
+        name: detect changed paths
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          emit_all() {
+            {
+              echo "run_build=true"
+              echo "run_compose=true"
+              echo "run_kubernetes=true"
+              echo "run_kubeconform=true"
+              echo "run_actionlint=true"
+              echo "run_renovate=true"
+            } >> "$GITHUB_OUTPUT"
+          }
           if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "non_markdown=true" >> "$GITHUB_OUTPUT"
-            echo "Event '$EVENT_NAME': running build and integration tests."
+            emit_all
+            echo "Event '$EVENT_NAME': running full CI."
             exit 0
           fi
           git cat-file -e "${BASE}^{commit}" || { echo "::error::base commit $BASE is not present in git history"; exit 1; }
           git cat-file -e "${HEAD}^{commit}" || { echo "::error::head commit $HEAD is not present in git history"; exit 1; }
           changed="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE...$HEAD")"
           if [ -z "$changed" ]; then
-            echo "non_markdown=true" >> "$GITHUB_OUTPUT"
+            emit_all
             echo "No changed files detected in $BASE...$HEAD; defaulting to full CI."
             exit 0
           fi
           echo "Changed files:"
           printf '%s\n' "$changed" | sed 's/^/  /'
-          if grep -Eviq '(^|/)[^/]+\.md$' <<< "$changed"; then
-            echo "non_markdown=true" >> "$GITHUB_OUTPUT"
-            echo "Non-markdown changes detected: running build and integration tests."
-          else
-            echo "non_markdown=false" >> "$GITHUB_OUTPUT"
-            echo "Markdown-only PR: skipping build, compose, and kubernetes jobs."
-          fi
+
+          run_build=false
+          run_compose=false
+          run_kubernetes=false
+          run_kubeconform=false
+          run_actionlint=false
+          run_renovate=false
+
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              # Image build inputs and CI workflow itself: full pipeline
+              Dockerfile|.dockerignore|unbound.conf|keys/*|LICENSE|NOTICE|licenses/*|.github/workflows/ci.yml)
+                run_build=true
+                run_compose=true
+                run_kubernetes=true
+                run_kubeconform=true
+                run_actionlint=true
+                run_renovate=true
+                ;;
+              # Compose runtime and integration test
+              docker-compose/compose.yaml|docker-compose/unbound.conf|docker-compose/users.acl|docker-compose/cachedb-secret.conf|tests/compose-test.sh)
+                run_build=true
+                run_compose=true
+                run_renovate=true
+                ;;
+              # Kubernetes examples (validated by kubeconform + renovate, not applied by k8s-test.sh)
+              kubernetes/examples/*.yaml)
+                run_kubeconform=true
+                run_renovate=true
+                ;;
+              # Kubernetes runtime manifests and integration test
+              kubernetes/kustomization.yaml|kubernetes/*.yaml|kubernetes/unbound.conf|kubernetes/redis.conf|kubernetes/seed-primary.sh|kubernetes/secrets/*|tests/k8s-test.sh|tests/kind.yaml)
+                run_build=true
+                run_kubernetes=true
+                run_kubeconform=true
+                run_renovate=true
+                ;;
+              # macOS unbound.conf (checked by unbound-checkconf inside build)
+              macOS/unbound.conf)
+                run_build=true
+                ;;
+              # Other files tracked by Renovate
+              renovate.json|macOS/up.sh|docker-compose/examples/*/compose.yaml)
+                run_renovate=true
+                ;;
+              # Other workflows (checked by actionlint + renovate)
+              .github/workflows/*.yml|.github/workflows/*.yaml)
+                run_actionlint=true
+                run_renovate=true
+                ;;
+              # Known lint/docs/script-only paths (no Docker build or integration tests)
+              *.md|.hadolint.yaml|.gitignore|.gitattributes|.github/CODEOWNERS|.github/scorecard.yml|.github/PULL_REQUEST_TEMPLATE.md|.github/ISSUE_TEMPLATE/*|scripts/*|macOS/*.sh|docker-compose/examples/*)
+                ;;
+              # Fail safe: any unclassified or newly added file runs the full pipeline
+              *)
+                run_build=true
+                run_compose=true
+                run_kubernetes=true
+                run_kubeconform=true
+                run_actionlint=true
+                run_renovate=true
+                ;;
+            esac
+          done <<< "$changed"
+
+          {
+            echo "run_build=${run_build}"
+            echo "run_compose=${run_compose}"
+            echo "run_kubernetes=${run_kubernetes}"
+            echo "run_kubeconform=${run_kubeconform}"
+            echo "run_actionlint=${run_actionlint}"
+            echo "run_renovate=${run_renovate}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Selected checks: build=${run_build} compose=${run_compose} kubernetes=${run_kubernetes} kubeconform=${run_kubeconform} actionlint=${run_actionlint} renovate=${run_renovate}"
 
   lint:
+    needs: changes
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,6 +190,7 @@ jobs:
           config: .hadolint.yaml
           failure-threshold: info
       - name: kubeconform
+        if: needs.changes.outputs.run_kubeconform == 'true'
         run: |
           kubectl kustomize kubernetes > "$RUNNER_TEMP/rendered.yaml"
           grep -q '^  name: unbound-' "$RUNNER_TEMP/rendered.yaml"
@@ -117,11 +203,13 @@ jobs:
             ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
             -strict -summary /w/rendered.yaml /w/cache-warmer.yaml /w/dns-canary.yaml
       - name: actionlint
+        if: needs.changes.outputs.run_actionlint == 'true'
         run: |
           docker run --rm -v "$PWD:/repo:ro" -w /repo \
             rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
             -color
       - name: renovate config and extraction
+        if: needs.changes.outputs.run_renovate == 'true'
         run: |
           docker run --rm -v "$PWD:/w:ro" -w /w \
             ghcr.io/renovatebot/renovate:45.16.2@sha256:fe17ff673cbd219048865bbe55f9e813341cbb6ea3c3fed841494e72921ab1c7 \
@@ -236,7 +324,7 @@ jobs:
 
   build:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result != 'cancelled' && (needs.changes.result != 'success' || needs.changes.outputs.non_markdown != 'false') }}
+    if: ${{ !cancelled() && needs.changes.result != 'cancelled' && (needs.changes.result != 'success' || needs.changes.outputs.run_build == 'true') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -326,7 +414,8 @@ jobs:
           retention-days: 1
 
   compose:
-    needs: build
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.changes.result != 'cancelled' && needs.build.result == 'success' && (needs.changes.result != 'success' || needs.changes.outputs.run_compose == 'true') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -342,7 +431,8 @@ jobs:
         run: bash tests/compose-test.sh
 
   kubernetes:
-    needs: build
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.changes.result != 'cancelled' && needs.build.result == 'success' && (needs.changes.result != 'success' || needs.changes.outputs.run_kubernetes == 'true') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
