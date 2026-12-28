@@ -1,0 +1,5 @@
+annotations:
+  - checks:
+      - fuzzing
+    reasons:
+      - reason: not-applicable # Repository packages upstream Unbound and Redis via Dockerfile, deployment manifests, and shell scripts; upstream Unbound is continuously fuzzed on OSS-Fuzz.

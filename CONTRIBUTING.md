@@ -50,7 +50,7 @@ IMAGE=unbound-redis:dev tests/k8s-test.sh
 
 ## Pull requests
 
-Keep each PR focused on a single concern, fill out [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) with test evidence, and update the relevant deployment README if behavior changes. Both pull requests and release builds run CI against `1.1.1.1` / `1.0.0.1` over DoT. Squash merge is the only merge method, and signed commits are required on `main`.
+Keep each PR focused on a single concern, fill out [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) with test evidence, and update the relevant deployment README if behavior changes. Both pull requests and release builds run CI against `1.1.1.1` / `1.0.0.1` over DoT. On `main`, branches must be up to date before merging, 1 approving code-owner review is required (with last-push approval and stale review dismissal), squash merge is the only merge method, and signed commits are required.
 
 Required status checks:
 
@@ -62,7 +62,7 @@ Required status checks:
 | `kubernetes` | Runs `tests/k8s-test.sh`. |
 | `dco` | Verifies every non-bot commit carries `Signed-off-by:` (exempting only `renovate[bot]` PRs with its exact bot email). |
 
-Pull requests that modify only Markdown (`*.md`) files skip `build`, `compose`, and `kubernetes` via the `changes` job gate (reported as `skipped`, which satisfies required status checks), while `lint` and `dco` still run.
+Pull requests that modify only Markdown (`*.md`) files skip `build`, `compose`, and `kubernetes` via the `changes` job gate (reported as `skipped`, which satisfies required status checks), while `lint` and `dco` still run. [`.github/workflows/codeql.yml`](.github/workflows/codeql.yml) also runs CodeQL `actions` SAST on pull requests and pushes to `main`.
 
 ## Dependencies
 
