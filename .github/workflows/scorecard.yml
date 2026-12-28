@@ -11,6 +11,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: scorecard
+  cancel-in-progress: false
+
 jobs:
   analysis:
     runs-on: ubuntu-24.04
