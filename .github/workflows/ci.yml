@@ -109,7 +109,7 @@ jobs:
                 run_renovate=true
                 ;;
               # Kubernetes runtime manifests and integration test
-              kubernetes/kustomization.yaml|kubernetes/*.yaml|kubernetes/unbound.conf|kubernetes/redis.conf|kubernetes/seed-primary.sh|kubernetes/secrets/*|tests/k8s-test.sh|tests/kind.yaml)
+              kubernetes/*.yaml|kubernetes/unbound.conf|kubernetes/redis.conf|kubernetes/seed-primary.sh|kubernetes/secrets/*|tests/k8s-test.sh|tests/kind.yaml)
                 run_build=true
                 run_kubernetes=true
                 run_kubeconform=true
@@ -129,7 +129,7 @@ jobs:
                 run_renovate=true
                 ;;
               # Known lint/docs/script-only paths (no Docker build or integration tests)
-              *.md|.hadolint.yaml|.gitignore|.gitattributes|.github/CODEOWNERS|.github/scorecard.yml|.github/PULL_REQUEST_TEMPLATE.md|.github/ISSUE_TEMPLATE/*|scripts/*|macOS/*.sh|docker-compose/examples/*)
+              *.md|.hadolint.yaml|.gitignore|.gitattributes|.github/CODEOWNERS|.github/scorecard.yml|.github/ISSUE_TEMPLATE/*|scripts/*|macOS/*.sh|docker-compose/examples/*)
                 ;;
               # Fail safe: any unclassified or newly added file runs the full pipeline
               *)
