@@ -29,16 +29,21 @@ stat() {
   container exec "$UNBOUND_NAME" /usr/sbin/unbound-control -c /etc/unbound/unbound.conf stats_noreset \
     | tr -d '\r' | awk -F= -v k="$1" '$1==k{print $2}'
 }
+redis_admin() {
+  # shellcheck disable=SC2016
+  container exec "$REDIS_NAME" sh -c \
+    'REDISCLI_AUTH="$(awk '\''/^user admin / {sub(/^>/, "", $4); print $4}'\'' /etc/redis/users.acl)"; export REDISCLI_AUTH; exec redis-cli --user admin "$@"' \
+    _ "$@"
+}
 
 [ "$(uname -s)" = Darwin ] || die "this script is for macOS"
 command -v container >/dev/null || die "the 'container' CLI is not installed (https://github.com/apple/container/releases); if you use Docker on macOS, use docker-compose/ instead"
 command -v dig >/dev/null || die "dig is required"
-[ -r "$ADMIN_PASS_FILE" ] || die "missing $ADMIN_PASS_FILE (start the stack with ./up.sh first)"
-ADMIN_PASS="$(cat "$ADMIN_PASS_FILE")"
+[ -s "$ADMIN_PASS_FILE" ] || die "missing $ADMIN_PASS_FILE (start the stack with ./up.sh first)"
 unauth_out="$(container exec "$REDIS_NAME" redis-cli ping 2>&1 || true)"
 grep -qi 'NOAUTH' <<<"$unauth_out" \
   || die "$REDIS_NAME did not reject unauthenticated PING with NOAUTH (got: $unauth_out)"
-[ "$(container exec -e "REDISCLI_AUTH=$ADMIN_PASS" "$REDIS_NAME" redis-cli --user admin ping 2>/dev/null | tr -d '\r')" = PONG ] \
+[ "$(redis_admin ping 2>/dev/null | tr -d '\r')" = PONG ] \
   || die "$REDIS_NAME is not running (start the stack with ./up.sh first)"
 container exec "$UNBOUND_NAME" /usr/sbin/unbound-control -c /etc/unbound/unbound.conf status >/dev/null 2>&1 \
   || die "$UNBOUND_NAME is not running (start the stack with ./up.sh first)"
@@ -57,7 +62,7 @@ done
 [ "$answered" = 1 ] \
   || fail "no answer for $NAME on 127.0.0.1:$DNS_PORT (if ./up.sh used a different port, pass DNS_PORT=<port> ./test.sh): $out"
 sleep 1
-keys="$(container exec -e "REDISCLI_AUTH=$ADMIN_PASS" "$REDIS_NAME" redis-cli --user admin dbsize | tr -d '\r')"
+keys="$(redis_admin dbsize | tr -d '\r')"
 [ "${keys:-0}" -gt 0 ] || fail "Redis is empty"
 echo "   ok: $keys key(s) in Redis"
 
