@@ -3,7 +3,7 @@
 # maintainer's own authentication.
 #
 # Usage:
-#   scripts/configure-github.sh [--dry-run]
+#   scripts/configure-github.sh [--allowlist-only] [--dry-run]
 #
 # Environment:
 #   REPO=owner/name     target repository (default GeorgeTsiokos/unbound-redis)
@@ -11,18 +11,23 @@
 #   GH=path             gh binary (default: gh)
 #
 # --dry-run prints every API call (method, path, JSON body) without sending it.
+# --allowlist-only only adds this checkout's third-party actions to the live
+# Actions allowlist. It removes nothing and changes no other setting, so it is
+# safe to run from a feature branch.
 set -euo pipefail
 
 REPO="${REPO:-GeorgeTsiokos/unbound-redis}"
 GH="${GH:-gh}"
 HOMEPAGE="${HOMEPAGE-https://george.tsiokos.com/unbound-redis/}"
 DRY_RUN=0
+ALLOWLIST_ONLY=0
 
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
+    --allowlist-only) ALLOWLIST_ONLY=1 ;;
     -h | --help)
-      sed -n '2,13p' "$0"
+      sed -n '2,16p' "$0"
       exit 0
       ;;
     *)
@@ -74,6 +79,27 @@ api_soft() {
   fi
 }
 
+# Every third-party `uses:` in the workflows, as an allowlist pattern.
+# Local (./) and docker:// references are skipped; actions/* is GitHub-owned.
+derive_patterns() {
+  cat "$ROOT"/.github/workflows/*.yml |
+    sed -n 's/^[[:space:]-]*uses:[[:space:]]*\([^[:space:]#]*\).*/\1/p' |
+    grep -Ev '^(\./|docker://|actions/)' |
+    sed -E 's/@.*$//' |
+    awk -F/ '{ if (NF > 2) print $1 "/" $2 "/*"; else print $0 "@*" }' |
+    sort -u
+}
+
+# put_allowlist PATTERNS (one per line)
+put_allowlist() {
+  local json="" p
+  while IFS= read -r p; do
+    [ -n "$p" ] && json="${json:+$json,}\"$p\""
+  done <<< "$1"
+  api PUT "repos/$REPO/actions/permissions/selected-actions" \
+    "{\"github_owned_allowed\":true,\"verified_allowed\":false,\"patterns_allowed\":[$json]}"
+}
+
 # --------------------------------------------------------------------------
 section "Target"
 echo "repository: $REPO"
@@ -81,6 +107,32 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "mode: dry run (no requests are sent)"
 else
   echo "mode: live"
+fi
+
+patterns="$(derive_patterns || true)"
+if [ -z "$patterns" ]; then
+  echo "error: no third-party actions found in .github/workflows; refusing to apply an empty patterns_allowed allowlist" >&2
+  exit 1
+fi
+
+if [ "$ALLOWLIST_ONLY" = 1 ]; then
+  section "Actions allowlist (additions only)"
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "(dry run: a live run also keeps every pattern already allowed)"
+  else
+    live="$("$GH" api "repos/$REPO/actions/permissions/selected-actions" \
+      --jq '.patterns_allowed[]?')"
+    added="$(comm -13 <(printf '%s\n' "$live" | sort -u) <(printf '%s\n' "$patterns" | sort -u))"
+    if [ -z "$added" ]; then
+      echo "every action in .github/workflows is already allowed; nothing to change"
+      exit 0
+    fi
+    echo "adding:"
+    printf '%s\n' "$added" | sed 's/^/  /'
+    patterns="$(printf '%s\n%s\n' "$live" "$patterns" | sort -u)"
+  fi
+  put_allowlist "$patterns"
+  exit 0
 fi
 
 # --------------------------------------------------------------------------
@@ -109,36 +161,18 @@ for feature in secret_scanning secret_scanning_push_protection secret_scanning_n
   api_soft "$feature" PATCH "repos/$REPO" \
     "{\"security_and_analysis\":{\"$feature\":{\"status\":\"enabled\"}}}" || true
 done
+# .github/workflows/codeql.yml fails while CodeQL default setup is enabled.
+if [ "$DRY_RUN" = 1 ]; then
+  echo "(dry run: would PATCH repos/$REPO/code-scanning/default-setup to not-configured if it is configured)"
+elif ! setup_state="$("$GH" api "repos/$REPO/code-scanning/default-setup" --jq .state)"; then
+  warn "reading CodeQL default setup failed (continuing)"
+elif [ "$setup_state" = "configured" ]; then
+  api_soft "disabling CodeQL default setup" PATCH "repos/$REPO/code-scanning/default-setup" \
+    '{"state":"not-configured"}' || true
+fi
 
 # --------------------------------------------------------------------------
 section "4. Actions policy"
-
-# Every third-party `uses:` in the workflows, as an allowlist pattern.
-# Local (./) and docker:// references are skipped; actions/* is GitHub-owned.
-raw_patterns="$(
-  cat "$ROOT"/.github/workflows/*.yml |
-    sed -n 's/^[[:space:]-]*uses:[[:space:]]*\([^[:space:]#]*\).*/\1/p' |
-    grep -Ev '^(\./|docker://|actions/)' |
-    sed -E 's/@.*$//' |
-    awk -F/ '{ if (NF > 2) print $1 "/" $2 "/*"; else print $0 "@*" }' |
-    sort -u
-)"
-PATTERNS=()
-while IFS= read -r pattern; do
-  [ -n "$pattern" ] && PATTERNS+=("$pattern")
-done <<< "$raw_patterns"
-
-if [ "${#PATTERNS[@]}" -eq 0 ]; then
-  echo "error: no third-party actions found in .github/workflows; refusing to apply an empty patterns_allowed allowlist" >&2
-  exit 1
-fi
-echo "patterns_allowed derived from .github/workflows/*.yml:"
-printf '  %s\n' "${PATTERNS[@]}"
-
-PATTERNS_JSON=""
-for p in "${PATTERNS[@]}"; do
-  PATTERNS_JSON="${PATTERNS_JSON:+$PATTERNS_JSON,}\"$p\""
-done
 
 if [ "$DRY_RUN" = 1 ]; then
   api PUT "repos/$REPO/actions/permissions" \
@@ -157,8 +191,9 @@ else
     fi
   fi
 fi
-api PUT "repos/$REPO/actions/permissions/selected-actions" \
-  "{\"github_owned_allowed\":true,\"verified_allowed\":false,\"patterns_allowed\":[$PATTERNS_JSON]}"
+echo "patterns_allowed derived from .github/workflows/*.yml:"
+printf '%s\n' "$patterns" | sed 's/^/  /'
+put_allowlist "$patterns"
 api PUT "repos/$REPO/actions/permissions/workflow" \
   '{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}'
 api_soft "fork PR contributor approval" PUT "repos/$REPO/actions/permissions/fork-pr-contributor-approval" \
@@ -195,15 +230,15 @@ RULESET='{
     {"type": "required_linear_history"},
     {"type": "required_signatures"},
     {"type": "pull_request", "parameters": {
-      "required_approving_review_count": 0,
+      "required_approving_review_count": 1,
       "dismiss_stale_reviews_on_push": true,
-      "require_code_owner_review": false,
-      "require_last_push_approval": false,
+      "require_code_owner_review": true,
+      "require_last_push_approval": true,
       "required_review_thread_resolution": true,
       "allowed_merge_methods": ["squash"]
     }},
     {"type": "required_status_checks", "parameters": {
-      "strict_required_status_checks_policy": false,
+      "strict_required_status_checks_policy": true,
       "required_status_checks": [
         {"context": "lint", "integration_id": 15368},
         {"context": "build", "integration_id": 15368},

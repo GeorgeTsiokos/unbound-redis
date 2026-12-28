@@ -65,9 +65,9 @@
     },
     {
       "customType": "regex",
-      "description": "CI and release container tool images (hadolint, kubeconform, actionlint, renovate, grype)",
+      "description": "CI and release container tool images (kubeconform, actionlint, renovate, grype)",
       "managerFilePatterns": ["/^\\.github/workflows/(?:ci|release)\\.yml$/"],
-      "matchStrings": ["(?<depName>hadolint/hadolint|ghcr\\.io/yannh/kubeconform|rhysd/actionlint|ghcr\\.io/renovatebot/renovate|anchore/grype):(?<currentValue>v?[0-9][^\\s\"'@]+)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
+      "matchStrings": ["(?<depName>ghcr\\.io/yannh/kubeconform|rhysd/actionlint|ghcr\\.io/renovatebot/renovate|anchore/grype):(?<currentValue>v?[0-9][^\\s\"'@]+)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"],
       "datasourceTemplate": "docker",
       "versioningTemplate": "docker",
       "autoReplaceStringTemplate": "{{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}"
@@ -125,7 +125,6 @@
     {
       "matchManagers": ["custom.regex"],
       "matchDepNames": [
-        "hadolint/hadolint",
         "ghcr.io/yannh/kubeconform",
         "rhysd/actionlint",
         "ghcr.io/renovatebot/renovate",

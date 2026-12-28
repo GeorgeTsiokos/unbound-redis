@@ -18,7 +18,7 @@ Operational reference for AI coding agents working in `unbound-redis`.
 | `keys/releases-g2.asc` | Pinned NLnet Labs PGP release signing key G2 (`2310 1869 0C4D 903E F419 146A A144 323D EAAC DF45`) |
 | `renovate.json` | Dependency updates across all ecosystems (monthly schedule, immediate security alerts) |
 | `.gitignore` | Ignores local `.env` overrides, scratch files, and build artifacts (`image.tar`) |
-| `.github/` | CI (`ci.yml`), release (`release.yml`), DCO (`dco.yml`), Scorecard (`scorecard.yml`), templates |
+| `.github/` | CI (`ci.yml`), CodeQL (`codeql.yml`), release (`release.yml`), DCO (`dco.yml`), Scorecard (`.github/workflows/scorecard.yml`), Scorecard check annotations (`.github/scorecard.yml`), templates |
 
 ## Critical invariants
 
