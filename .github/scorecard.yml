@@ -3,3 +3,15 @@ annotations:
       - fuzzing
     reasons:
       - reason: not-applicable # Repository packages upstream Unbound and Redis via Dockerfile, deployment manifests, and shell scripts; upstream Unbound is continuously fuzzed on OSS-Fuzz.
+  - checks:
+      - branch-protection
+    reasons:
+      - reason: remediated # Single-maintainer repository: main ruleset enforces PRs, signed commits, linear history, CODEOWNERS review, last-push approval, up-to-date branches, and required CI/DCO checks (8/10); admin bypass is restricted to PRs only and requiring 2 reviewers with zero bypass would block the sole maintainer.
+  - checks:
+      - code-review
+    reasons:
+      - reason: not-applicable # Single-maintainer repository: GitHub forbids self-approval on maintainer-authored PRs; external and Renovate PRs require code-owner review and all PRs require passing CI, SAST, and DCO checks.
+  - checks:
+      - maintained
+    reasons:
+      - reason: not-applicable # Repository created 2026-12-06; Scorecard scores 0 for repositories younger than 90 days. Remove this annotation after 2027-03-06.

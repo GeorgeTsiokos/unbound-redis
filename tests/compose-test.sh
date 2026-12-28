@@ -95,9 +95,13 @@ wait_unbound() {
   [ "$ready" = 1 ] || fail "Unbound did not become ready"
 }
 stat() { docker compose exec -T unbound /usr/sbin/unbound-control -c /etc/unbound/unbound.conf stats_noreset | tr -d '\r' | awk -F= -v k="$1" '$1==k{print $2}'; }
+redis_admin() {
+  docker compose exec -T redis sh -c \
+    'REDISCLI_AUTH="$(awk '\''/^user admin / {sub(/^>/, "", $4); print $4}'\'' /etc/redis/users.acl)"; export REDISCLI_AUTH; exec redis-cli --user admin "$@"' \
+    _ "$@"
+}
 redis_hits() {
-  docker compose exec -T -e REDISCLI_AUTH="$admin_pass" redis redis-cli --user admin info stats \
-    | tr -d '\r' | sed -n 's/^keyspace_hits://p'
+  redis_admin info stats | tr -d '\r' | sed -n 's/^keyspace_hits://p'
 }
 
 if ! up_out="$(docker compose up -d --wait 2>&1)"; then
@@ -125,7 +129,7 @@ done
 sleep 1
 unauth_out="$(docker compose exec -T redis redis-cli ping 2>&1 || true)"
 grep -qi 'NOAUTH' <<<"$unauth_out" || fail "Redis did not reject unauthenticated PING with NOAUTH (got: $unauth_out)"
-keys=$(docker compose exec -T -e REDISCLI_AUTH="$admin_pass" redis redis-cli --user admin dbsize | tr -d '\r')
+keys=$(redis_admin dbsize | tr -d '\r')
 [ "$keys" -gt 0 ] || fail "Redis is empty"
 echo "   ok: $keys key(s) in Redis (ACL enforced)"
 
