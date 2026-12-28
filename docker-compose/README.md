@@ -55,10 +55,11 @@ Redis holds the shared cache in memory only—there is no volume, AOF, or RDB sn
 
 ## Verify
 
-Check how many keys are cached in Redis (using the `admin` user password from [`users.acl`](users.acl)):
+Check how many keys are cached in Redis (reading the `admin` password from the mounted `users.acl` inside the container so it stays out of host process listings and shell history):
 
 ```sh
-docker compose exec -e REDISCLI_AUTH='<admin-password>' redis redis-cli --user admin dbsize
+docker compose exec redis sh -c \
+  'REDISCLI_AUTH="$(awk '\''/^user admin / {sub(/^>/, "", $4); print $4}'\'' /etc/redis/users.acl)"; export REDISCLI_AUTH; exec redis-cli --user admin dbsize'
 ```
 
 Inspect Unbound statistics (`num.query.cachedb` counts answers served from Redis):

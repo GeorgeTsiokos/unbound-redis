@@ -42,6 +42,7 @@ Operational reference for AI coding agents working in `unbound-redis`.
 5. **Verbatim legal/policy files.** Do not alter `LICENSE` terms, `licenses/*` third-party license texts, or reformat `CODE_OF_CONDUCT.md`.
 6. **Scratch image constraints.** The final image has no `/bin/sh` or package manager, runs as UID/GID `65532:65532` on port `5353`, and contains only static-PIE binaries (`static-pie linked`, `Type: DYN`, no `NEEDED` or `INTERP`). Keep `ARG BUILDKIT_SBOM_SCAN_STAGE=true` and `apk upgrade --no-cache` in the `build` stage so the BuildKit SBOM includes compiled libraries and weekly rebuilds pick up patched Alpine base packages. Health checks and exec calls must use TCP probes or invoke `/usr/sbin/unbound-control` directly.
 7. **DCO sign-off.** All human commits must include a `Signed-off-by:` trailer matching the commit author email (`git commit -s`); the `dco` CI check rejects commits missing a matching `Signed-off-by:` trailer.
+8. **Signed commits.** `main`'s ruleset enforces `required_signatures` on all commits—unsigned commits block merging (including auto-merge) even when all CI checks and reviews pass. **ALWAYS** create verified signed commits (local GPG/SSH signing via `git commit -S`, or when committing as a GitHub App without a local signing key, create the commit via GitHub's GraphQL `createCommitOnBranch` API so GitHub signs it automatically, including a `Signed-off-by:` trailer matching the commit author email). Never push unsigned commits to a PR branch.
 
 ## Verification commands
 

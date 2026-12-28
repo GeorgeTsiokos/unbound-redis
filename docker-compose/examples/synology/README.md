@@ -23,17 +23,34 @@ Copy [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) (renamed 
 
 ## Setup
 
-1. **Generate random credentials** (keeps `users.acl` and `cachedb-secret.conf` in sync; Redis refuses to start if `change-me-*` placeholders remain). Either run `sudo scripts/init-secrets.sh compose /volume1/docker/unbound-redis` (and optionally `sudo scripts/init-secrets.sh --check compose /volume1/docker/unbound-redis` to verify `secret-seed` and password alignment) from a clone—which writes both files with mode `0600` and container UID ownership `999:1000` and `65532:65532` automatically when run as root—or run directly on the NAS:
+1. **Generate random credentials** (keeps `users.acl` and `cachedb-secret.conf` in sync; Redis refuses to start if `change-me-*` placeholders remain). Either run `sudo scripts/init-secrets.sh compose /volume1/docker/unbound-redis` (and optionally `sudo scripts/init-secrets.sh --check compose /volume1/docker/unbound-redis` to verify `secret-seed` and password alignment) from a clone—which writes both files with mode `0600` and container UID ownership `999:1000` and `65532:65532` automatically when run as root—or run directly on the NAS (uses `umask 077` and atomic heredoc writes so secrets are never world-readable or exposed in process arguments):
 
    ```sh
-   cd /volume1/docker/unbound-redis
-   UNBOUND_PASS="$(openssl rand -hex 16)"
-   ADMIN_PASS="$(openssl rand -hex 16)"
-   SECRET_SEED="$(openssl rand -hex 16)"
+   (
+     set -eu
+     umask 077
+     cd /volume1/docker/unbound-redis
+     UNBOUND_PASS="$(openssl rand -hex 16)"
+     ADMIN_PASS="$(openssl rand -hex 16)"
+     SECRET_SEED="$(openssl rand -hex 16)"
 
-   sed -i "s/change-me-unbound-password/${UNBOUND_PASS}/g; s/change-me-admin-password/${ADMIN_PASS}/g" users.acl
-   sed -i "s/change-me-unbound-password/${UNBOUND_PASS}/g; s/change-me-secret-seed/${SECRET_SEED}/g" cachedb-secret.conf
-   echo "Admin password (save for redis-cli inspection): ${ADMIN_PASS}"
+     tmp_acl="$(mktemp users.acl.tmp.XXXXXX)"
+     cat > "$tmp_acl" <<EOF
+   user default on >${UNBOUND_PASS} ~* -@all +get +set +setex +expire +select +ping
+   user admin on >${ADMIN_PASS} ~* &* +@all
+   EOF
+     chmod 600 "$tmp_acl"
+     mv "$tmp_acl" users.acl
+
+     tmp_cfg="$(mktemp cachedb-secret.conf.tmp.XXXXXX)"
+     cat > "$tmp_cfg" <<EOF
+   cachedb:
+       secret-seed: "${SECRET_SEED}"
+       redis-server-password: "${UNBOUND_PASS}"
+   EOF
+     chmod 600 "$tmp_cfg"
+     mv "$tmp_cfg" cachedb-secret.conf
+   )
    ```
 
 2. **Configure `.env`** with your Synology NAS LAN IP (and `DNS_PORT=5353` if Synology DNS Server or another service already binds port `53`):
@@ -52,7 +69,7 @@ Copy [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) (renamed 
      access-control: 10.0.0.0/8 allow
      ```
 
-4. **Set Synology file ownership and permissions** (required because both containers run non-root with `cap_drop: [ALL]`):
+4. **Set Synology file ownership and permissions** (required because both containers run non-root with `cap_drop: [ALL]`; `users.acl` and `cachedb-secret.conf` are already mode `0600` from Step 1, and `chmod 600` below confirms it):
 
    ```sh
    sudo chmod 755 /volume1/docker/unbound-redis
@@ -89,11 +106,11 @@ sudo docker compose -f /volume1/docker/unbound-redis/compose.yaml exec unbound \
   | grep -E '^(total\.num\.(queries|cachehits|cachemiss|prefetch|expired)|num\.query\.cachedb|mem\.)'
 ```
 
-Inspect Redis key count, hit/miss stats, evictions, and memory usage:
+Inspect Redis key count, hit/miss stats, evictions, and memory usage (reads the `admin` password from `/etc/redis/users.acl` inside the container so it stays out of host process listings and shell history):
 
 ```sh
-sudo docker compose -f /volume1/docker/unbound-redis/compose.yaml exec -e REDISCLI_AUTH='<admin-password>' redis \
-  redis-cli --user admin info stats memory keyspace
+sudo docker compose -f /volume1/docker/unbound-redis/compose.yaml exec redis \
+  sh -c 'REDISCLI_AUTH="$(awk '\''/^user admin / {sub(/^>/, "", $4); print $4}'\'' /etc/redis/users.acl)"; export REDISCLI_AUTH; exec redis-cli --user admin info stats memory keyspace'
 ```
 
 Check container memory and CPU utilization:

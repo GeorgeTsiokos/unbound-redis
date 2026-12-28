@@ -150,7 +150,7 @@ api PUT "repos/$REPO/topics" \
 # --------------------------------------------------------------------------
 section "2. Features and merge settings"
 api PATCH "repos/$REPO" \
-  '{"has_issues":true,"has_discussions":true,"has_wiki":false,"has_projects":false,"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false,"squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"COMMIT_MESSAGES","delete_branch_on_merge":true,"allow_auto_merge":false,"allow_update_branch":true}'
+  '{"has_issues":true,"has_discussions":true,"has_wiki":false,"has_projects":false,"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false,"squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"COMMIT_MESSAGES","delete_branch_on_merge":true,"allow_auto_merge":true,"allow_update_branch":true}'
 
 # --------------------------------------------------------------------------
 section "3. Security"

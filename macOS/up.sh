@@ -89,7 +89,10 @@ done
 
 redis_ready=0
 for _ in $(seq 1 30); do
-  if [ "$(container exec -e "REDISCLI_AUTH=$admin_pass" "$REDIS_NAME" redis-cli --user admin ping 2>/dev/null | tr -d '\r')" = PONG ]; then
+  # shellcheck disable=SC2016
+  if [ "$(container exec "$REDIS_NAME" sh -c \
+    'REDISCLI_AUTH="$(awk '\''/^user default / {sub(/^>/, "", $4); print $4}'\'' /etc/redis/users.acl)"; export REDISCLI_AUTH; exec redis-cli ping' \
+    2>/dev/null | tr -d '\r')" = PONG ]; then
     redis_ready=1
     break
   fi
