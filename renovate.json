@@ -19,6 +19,9 @@
     "custom.regex"
   ],
   "dependencyDashboard": { "enabled": false },
+  "platformAutomerge": true,
+  "automerge": true,
+  "automergeStrategy": "squash",
   "docker-compose": {
     "managerFilePatterns": ["/^docker-compose\\/.*compose\\.yaml$/"]
   },
