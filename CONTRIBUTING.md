@@ -56,9 +56,9 @@ Required status checks:
 
 | Check | What it verifies |
 |---|---|
-| `lint` | `shellcheck` (including POSIX `sh` checks on `kubernetes/seed-primary.sh` and the embedded example CronJob scripts), `hadolint`, `kubeconform`, `actionlint`, strict Renovate config validation, extraction coverage, and Docker digest-pinning support (`autoReplaceStringTemplate` with `newDigest` and no `digestPinningUnsupported` Docker dependencies), `docker compose config`, 4-way `unbound.conf` drift check, and cross-deployment `redis`/`unbound-redis` image pin drift check. |
+| `lint` | `shellcheck` (including POSIX `sh` checks on `kubernetes/seed-primary.sh` and the embedded example CronJob scripts), `hadolint`, `kubeconform`, `actionlint`, strict Renovate config validation, extraction coverage, and Docker digest-pinning support (`autoReplaceStringTemplate` with `newDigest` and no `digestPinningUnsupported` Docker dependencies), `docker compose config`, 4-way `unbound.conf` drift check, `scripts/init-secrets.sh` (generate and `--check` on copies of the placeholder files), and cross-deployment `redis`/`unbound-redis` image pin drift check. |
 | `build` | Builds the image (supports `no-cache` from `release.yml` or manual `workflow_dispatch`) and verifies `--enable-cachedb` and the linked `cachedb` module (`Dockerfile` also asserts `Version ${UNBOUND_VERSION}`), UID `65532:65532`, absence of `/bin/sh`, `static-pie linked` (`file`) + PIE `Type: DYN` with zero `NEEDED`/`INTERP` (`readelf`), `/usr/share/licenses/`, fail-closed `unbound-checkconf` without `/etc/unbound/secret/cachedb.conf`, and `unbound-checkconf` across all four configs with a secret mounted. |
-| `compose` | Runs `tests/compose-test.sh`. |
+| `compose` | Runs `tests/compose-test.sh` against the built image; a PR that changes the pinned image in `docker-compose/compose.yaml` also runs it against that published image. |
 | `kubernetes` | Runs `tests/k8s-test.sh`. |
 | `dco` | Verifies every non-bot commit carries `Signed-off-by:` (exempting only `renovate[bot]` PRs with its exact bot email). |
 
