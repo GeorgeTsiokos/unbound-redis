@@ -38,6 +38,7 @@ jobs:
       run_kubeconform: ${{ steps.filter.outputs.run_kubeconform }}
       run_actionlint: ${{ steps.filter.outputs.run_actionlint }}
       run_renovate: ${{ steps.filter.outputs.run_renovate }}
+      pin_changed: ${{ steps.filter.outputs.pin_changed }}
     steps:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,6 +61,7 @@ jobs:
               echo "run_kubeconform=true"
               echo "run_actionlint=true"
               echo "run_renovate=true"
+              echo "pin_changed=false"
             } >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -84,6 +86,12 @@ jobs:
           run_kubeconform=false
           run_actionlint=false
           run_renovate=false
+          # True when the PR moves the published image that the deployments pin.
+          pin_changed=false
+          pin_diff="$(git diff -U0 "$BASE...$HEAD" -- docker-compose/compose.yaml)"
+          if grep -Eq '^\+[[:space:]]*image:[[:space:]]*ghcr\.io/georgetsiokos/unbound-redis:' <<< "$pin_diff"; then
+            pin_changed=true
+          fi
 
           while IFS= read -r f; do
             [ -n "$f" ] || continue
@@ -150,11 +158,14 @@ jobs:
             echo "run_kubeconform=${run_kubeconform}"
             echo "run_actionlint=${run_actionlint}"
             echo "run_renovate=${run_renovate}"
+            echo "pin_changed=${pin_changed}"
           } >> "$GITHUB_OUTPUT"
-          echo "Selected checks: build=${run_build} compose=${run_compose} kubernetes=${run_kubernetes} kubeconform=${run_kubeconform} actionlint=${run_actionlint} renovate=${run_renovate}"
+          echo "Selected checks: build=${run_build} compose=${run_compose} kubernetes=${run_kubernetes} kubeconform=${run_kubeconform} actionlint=${run_actionlint} renovate=${run_renovate} pin_changed=${pin_changed}"
 
   lint:
     needs: changes
+    # A skipped required check does not block a merge, so run even if changes fails.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -190,7 +201,7 @@ jobs:
           config: .hadolint.yaml
           failure-threshold: info
       - name: kubeconform
-        if: needs.changes.outputs.run_kubeconform == 'true'
+        if: needs.changes.result != 'success' || needs.changes.outputs.run_kubeconform == 'true'
         run: |
           kubectl kustomize kubernetes > "$RUNNER_TEMP/rendered.yaml"
           grep -q '^  name: unbound-' "$RUNNER_TEMP/rendered.yaml"
@@ -203,13 +214,13 @@ jobs:
             ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
             -strict -summary /w/rendered.yaml /w/cache-warmer.yaml /w/dns-canary.yaml
       - name: actionlint
-        if: needs.changes.outputs.run_actionlint == 'true'
+        if: needs.changes.result != 'success' || needs.changes.outputs.run_actionlint == 'true'
         run: |
           docker run --rm -v "$PWD:/repo:ro" -w /repo \
             rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
             -color
       - name: renovate config and extraction
-        if: needs.changes.outputs.run_renovate == 'true'
+        if: needs.changes.result != 'success' || needs.changes.outputs.run_renovate == 'true'
         run: |
           docker run --rm -v "$PWD:/w:ro" -w /w \
             ghcr.io/renovatebot/renovate:45.16.2@sha256:fe17ff673cbd219048865bbe55f9e813341cbb6ea3c3fed841494e72921ab1c7 \
@@ -245,6 +256,17 @@ jobs:
             echo "::error file=renovate.json::Docker customManagers missing autoReplaceStringTemplate with newDigest: [$missing_template]"
             exit 1
           fi
+      - name: init-secrets.sh
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/init-secrets"
+          mkdir -p "$work/compose" "$work/kubernetes"
+          cp docker-compose/users.acl docker-compose/cachedb-secret.conf "$work/compose/"
+          cp -R kubernetes/secrets "$work/kubernetes/"
+          for target in compose kubernetes; do
+            scripts/init-secrets.sh "$target" "$work/$target"
+            scripts/init-secrets.sh --check "$target" "$work/$target"
+          done
       - name: compose config
         run: |
           docker compose -f docker-compose/compose.yaml config --quiet
@@ -429,6 +451,16 @@ jobs:
         env:
           IMAGE: unbound-redis:ci
         run: bash tests/compose-test.sh
+      # The run above tests the image built from this checkout. When the pin moves,
+      # also test the published image that users will pull.
+      - name: tests/compose-test.sh (pinned image)
+        if: needs.changes.result != 'success' || needs.changes.outputs.pin_changed == 'true'
+        run: |
+          set -euo pipefail
+          IMAGE="$(grep -Eo 'ghcr\.io/georgetsiokos/unbound-redis:[^[:space:]]+' docker-compose/compose.yaml)"
+          export IMAGE
+          echo "Testing $IMAGE"
+          bash tests/compose-test.sh
 
   kubernetes:
     needs: [changes, build]
