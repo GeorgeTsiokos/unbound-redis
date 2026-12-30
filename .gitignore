@@ -6,6 +6,7 @@
 # Local scratch and build artifacts
 *.local
 *.tmp
+*.tmp.*
 *.new
 image.tar
 
